@@ -293,12 +293,15 @@ void IQRouter::WriteOutputs( )
 // read inputs
 //------------------------------------------------------------------------------
 
+void RecordFftHop(int packet, int router, bool leaving);
+
 bool IQRouter::_ReceiveFlits( )
 {
   bool activity = false;
   for(int input = 0; input < _inputs; ++input) { 
     Flit * const f = _input_channels[input]->Receive();
     if(f) {
+      RecordFftHop(f->pid, GetID(), false);
 
 #ifdef TRACK_FLOWS
       ++_received_flits[f->cl][input];
@@ -2239,7 +2242,8 @@ void IQRouter::_OutputQueuing( )
 void IQRouter::_SendFlits( )
 {
   for ( int output = 0; output < _outputs; ++output ) {
-    if ( !_output_buffer[output].empty( ) ) {
+    // Keep the flit in the output FIFO while the serializer is busy.
+    if (!_output_buffer[output].empty() && _output_channels[output]->CanSend()) {
       Flit * const f = _output_buffer[output].front( );
       assert(f);
       _output_buffer[output].pop( );
@@ -2256,6 +2260,7 @@ void IQRouter::_SendFlits( )
       if(gTrace) {
 	cout << "Outport " << output << endl << "Stop Mark" << endl;
       }
+      RecordFftHop(f->pid, GetID(), true);
       _output_channels[output]->Send( f );
     }
   }

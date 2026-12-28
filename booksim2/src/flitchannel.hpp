@@ -72,6 +72,10 @@ public:
     return _active;
   }
 
+  // A directed channel accepts another flit once serialization completes.
+  void SetSerializationCycles(int cycles) { _serializationCycles = cycles; }
+  bool CanSend() const { return GetSimTime() >= _nextLaunch; }
+
   // Send flit 
   virtual void Send(Flit * flit);
 
@@ -94,6 +98,8 @@ private:
   // Statistics for Activity Factors
   vector<int> _active;
   int _idle;
+  int _serializationCycles = 1;
+  long long _nextLaunch = 0;
 };
 
 #endif

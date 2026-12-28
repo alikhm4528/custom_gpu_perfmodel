@@ -605,6 +605,16 @@ TrafficManager::TrafficManager( const Configuration &config, const vector<Networ
 			return;
 		}
 
+		if (config.GetInt("fft_workload")) {
+			if (_nodes < 33 || rc_ignore_cycles || config.GetInt("sim_count") != 1)
+				Error("FFT needs 33 endpoints, absolute timing and one simulation");
+			fft.reset(new FftWorkload(input_file, ready_packets));
+			rc_num_packets = fft->count();
+			_max_samples = 1;
+			_warmup_periods = 0;
+			_sample_period = numeric_limits<int>::max();
+			return;
+		}
 		// Parse the JSON file
 		json j;
 		input_file >> j;
@@ -1022,8 +1032,8 @@ void TrafficManager::_Inject(){
 							assert(do_inject == 1);
 							// Generate the packet (this is usually done in the GeneratePacket function)
     						Flit::FlitType packet_type = Flit::ANY_TYPE;
-							int packet_size = pkg_flits[packet_id];
-							int packet_dst = pkg_destination[packet_id];
+							int packet_size = fft ? 1 : pkg_flits[packet_id];
+							int packet_dst = fft ? fft->destination(packet_id) : pkg_destination[packet_id];
 							// Copied from BookSim
 							if ((packet_dst < 0) || (packet_dst >= _nodes)) {
 								ostringstream err;
@@ -1166,7 +1176,10 @@ int TrafficManager::_Step(int trace_packets_left)
                     }
                 }
 				// TODO: Start of custom code
-				if (rc_mode == "trace") {
+				if (fft && f->tail) {
+					--trace_packets_left;
+					fft->retire(f->pid, f->itime - _reset_time, _time - _reset_time);
+				} else if (rc_mode == "trace") {
 					if (f->tail) {
 						trace_packets_left--;
 						// Clear packets that depend on this one

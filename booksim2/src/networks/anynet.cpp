@@ -189,7 +189,30 @@ void AnyNet::_BuildNet( const Configuration &config ){
   //add inter router channels
   //since there is no way to systematically number the channels we just start from 0
   //the map, is a mapping of output->input
-  int channel_count = 0; 
+  // Optional RapidChiplet chiplet-to-chiplet rates, per direction.
+  map<pair<int,int>, int> intervals;
+  const string rates_file = config.GetStr("link_rates_file");
+  if (!rates_file.empty()) {
+    ifstream input(rates_file);
+    if (!input) Error("Cannot open " + rates_file);
+    const int width = config.GetInt("channel_width");
+    const int clock_mhz = config.GetInt("link_clock_mhz");
+    if (width <= 0 || clock_mhz <= 0 || config.GetStr("router") != "iq")
+      Error("Link serialization requires positive width, clock and an IQ router");
+    json links;
+    input >> links;
+    for (const auto &edge : links) {
+      if (edge.at("ep1").at("type") != "chiplet" || edge.at("ep2").at("type") != "chiplet")
+        Error("Link rates require chiplet endpoints");
+      const int a = edge.at("ep1").at("outer_id");
+      const int b = edge.at("ep2").at("outer_id");
+      const double gbps = edge.at("gbps_per_direction");
+      if (gbps <= 0) Error("Invalid link bandwidth");
+      const int cycles = ceil(double(width) * clock_mhz / (1000.0 * gbps));
+      intervals[{a,b}] = intervals[{b,a}] = cycles;
+    }
+  }
+  int channel_count = 0;
   for(niter = router_list[0].begin(); niter!=router_list[0].end(); niter++){
     map<int,   map<int, pair<int,int> > >::iterator riter = router_list[1].find(niter->first);
     int node = niter->first;
@@ -205,7 +228,10 @@ void AnyNet::_BuildNet( const Configuration &config ){
 	  <<" at outport "<<rriter->second.first
 	  <<" lat "<<rriter->second.second<<endl;
 
-      _chan[link]->SetLatency(rriter->second.second);
+      const int cycles = rates_file.empty() ? 1 : intervals.at({node,other_node});
+      _chan[link]->SetSerializationCycles(cycles);
+      // Base latency includes the first beat. Credits retain the base delay.
+      _chan[link]->SetLatency(rriter->second.second + cycles - 1);
       _chan_cred[link]->SetLatency(rriter->second.second);
 
       _routers[node]->AddOutputChannel( _chan[link], _chan_cred[link] );

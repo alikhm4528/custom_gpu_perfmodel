@@ -63,6 +63,10 @@
  /* the current traffic manager instance */
 TrafficManager * trafficManager = NULL;
 
+void RecordFftHop(int packet, int router, bool leaving) {
+  trafficManager->RecordFftHop(packet, router, leaving);
+}
+
 int GetSimTime() {
   return trafficManager->getTime();
 }

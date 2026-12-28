@@ -63,6 +63,7 @@ void FlitChannel::SetSink(Router const * const router, int port) {
 
 void FlitChannel::Send(Flit * f) {
   if(f) {
+    _nextLaunch = GetSimTime() + _serializationCycles;
     ++_active[f->cl];
   } else {
     ++_idle;

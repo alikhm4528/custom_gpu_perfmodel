@@ -43,6 +43,8 @@
 #include "routefunc.hpp"
 #include "outputset.hpp"
 #include "injection.hpp"
+#include "fft_workload.hpp"
+#include <memory>
 
 //register the requests to a node
 class PacketReplyInfo;
@@ -92,7 +94,15 @@ protected:
   long rc_max_cycle;
   long rc_num_packets;
   long rc_trace_runtime;
-  map<int, priority_queue<pair<long,long>, vector<pair<long,long>>, greater<pair<long,long>>>> ready_packets;	
+  ReadyPackets ready_packets;
+
+public:
+  void RecordFftHop(int packet, int router, bool leaving) {
+    if (fft) fft->recordHop(packet, router, _time - _reset_time, leaving);
+  }
+
+protected:
+  std::unique_ptr<FftWorkload> fft;
   map<long, vector<long>> pkg_rev_deps;
   map<long, int> pkg_source;
   map<long, int> pkg_destination;

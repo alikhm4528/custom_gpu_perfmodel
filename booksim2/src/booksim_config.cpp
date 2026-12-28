@@ -60,6 +60,7 @@ BookSimConfig::BookSimConfig( )
   AddStrField( "routing_table_file", "" );
   AddStrField( "traffic_file", "" );
   AddStrField( "trace_file", "" );
+  _int_map["fft_workload"] = 0;
   _int_map["ignore_cycles"] = 0;  
   // TODO: End: Options added by RapidChiplet developers
 
@@ -323,6 +324,8 @@ BookSimConfig::BookSimConfig( )
 
   //==================Network file===========================
   AddStrField("network_file","");
+  AddStrField("link_rates_file","");
+  _int_map["link_clock_mhz"] = 0;
 }
 
 
