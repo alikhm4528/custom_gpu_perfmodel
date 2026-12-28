@@ -88,6 +88,41 @@ These options use compact mode. Generated layout and routing inputs are
 temporary, leaving the default design intact. Add `--animation` to export
 the selected links alongside the replay data.
 
+## 2¹⁹-point FFT benchmark
+
+Each BookSim run streams **two 524,288-point FFTs** through 32 cores at
+**500 MHz with 8 parallel butterflies per core**. The network runs at 500 MHz
+(2 ns per cycle) with 8 virtual channels per input and 16 flits per channel.
+PCIe Gen3 ×8 uses 85% payload efficiency.
+
+| Topology | Input order | FFT 1 latency (cycles) | Completion gap (cycles) | Total cycles | Total ms | Average FFT/s |
+|---|---|---:|---:|---:|---:|---:|
+| `full` | Block-first | 2,384,710 | 1,856,440 | 4,241,150 | 8.482 | 235.8 |
+| `full` | Interleaved | 1,061,914 | 589,720 | 1,651,634 | 3.303 | 605.5 |
+| `striped` | Block-first | 2,157,562 | 1,623,245 | 3,780,807 | 7.562 | 264.5 |
+| `striped` | Interleaved | 1,061,874 | 589,695 | 1,651,569 | 3.303 | 605.5 |
+| `ring` | Block-first | 2,386,870 | 1,855,806 | 4,242,676 | 8.485 | 235.7 |
+| `ring` | Interleaved | 1,065,540 | 759,693 | 1,825,233 | 3.650 | 547.9 |
+| `mixed` | Block-first | 1,969,502 | 1,436,351 | 3,405,853 | 6.812 | 293.6 |
+| `mixed` | Interleaved | 1,073,340 | 988,496 | 2,061,836 | 4.124 | 485.0 |
+| `cube` | Block-first | 2,572,928 | 2,035,073 | 4,608,001 | 9.216 | 217.0 |
+| `cube` | Interleaved | 1,064,052 | 697,594 | 1,761,646 | 3.523 | 567.7 |
+
+The completion gap measures the time between the last host output samples
+of FFT 1 and FFT 2. Total time covers both FFTs from the
+first host input to the last host output. Average throughput is two divided
+by that total in seconds.
+
+Interleaving reduced total time on every layout. With interleaving, `striped`
+and `full` finished just 65 cycles (130 ns) apart.
+
+To reproduce a row, replace `full` with the topology name and omit
+`--interleaved` for block-first input.
+
+```bash
+.venv/bin/python run_fft.py --n 19 --ffts 2 --core-mhz 500 --parallel 8 --topology full --interleaved
+```
+
 ## Replay each topology in OMNeT++
 
 After [building BookSim](#build-and-run), set `OMNETPP_ROOT` to your OMNeT++ 6.1
