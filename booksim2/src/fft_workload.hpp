@@ -23,6 +23,7 @@ class FftWorkload {
     };
     int firstSize, secondSize, firstDelay, secondDelay;
     int inputs, remotePerBlock, outputBase;
+    int transforms, packetsPerFFT, blocksPerFFT;
     std::vector<Block> blocks;
     int next[cores];
     long freeAt[cores] = {};
@@ -39,7 +40,7 @@ class FftWorkload {
 
 public:
     FftWorkload(std::istream &description, ReadyPackets &queues);
-    int count() const { return outputBase + inputs; }
+    int count() const { return transforms * packetsPerFFT; }
     int destination(int id) const;
     void recordHop(int id, int router, long cycle, bool leaving);
     void retire(int id, long injected, long cycle);

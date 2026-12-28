@@ -78,3 +78,94 @@ def test_rectangular_2048_point_schedule(tmp_path):
             assert injected[packet] >= finish + offset
             packet += 1
     assert packet == len(arrivals)
+
+
+@pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
+@pytest.mark.parametrize("n", [10, 11])
+def test_consecutive_ffts_share_cores(tmp_path, n):
+    fft.setup(tmp_path)
+    period = fft.pcie_parameters(0.85)[2]
+    width, height = fft.fft_dimensions(n)
+    delays = [fft.Core().block(size, 500)[2] for size in (width, height)]
+    _, arrivals, injected, frames = fft.compact_run(
+        tmp_path, delays[0], period, 8, 0, results=tmp_path / "results",
+        n=n, second_delay=delays[1], transforms=2)
+    samples = width * height
+    stride = 3 * samples - samples // 32
+    assert len(arrivals) == stride * 2
+    assert injected[stride] < max(arrivals[stride-samples:stride])
+    free = [0] * 32
+    for index, (first, second) in enumerate(frames):
+        base = index * stride
+        ready = [0] * width
+        pid = base + samples
+        for block, finish in enumerate(first):
+            owner = block % 32
+            start = base + block * width
+            assert finish == max(free[owner], max(arrivals[start:start+width])) + delays[0]
+            free[owner] = finish
+            for target in range(width):
+                available = finish + target
+                if target % 32 != owner:
+                    assert injected[pid] >= available
+                    available = arrivals[pid]
+                    pid += 1
+                ready[target] = max(ready[target], available)
+        for block, finish in enumerate(second):
+            owner = block % 32
+            assert finish == max(free[owner], ready[block]) + delays[1]
+            free[owner] = finish
+            for offset in range(height):
+                assert injected[pid] >= finish + offset
+                pid += 1
+        assert pid == base + stride
+
+
+@pytest.mark.parametrize("mode,routers,edges,lanes", [
+    ("full", 4, 42, 16), ("striped", 4, 42, 16), ("ring", 4, 40, 14),
+    ("mixed", 4, 40, 16), ("cube", 8, 52, 15),
+])
+def test_router_lanes(tmp_path, monkeypatch, mode, routers, edges, lanes):
+    import json
+    fft.setup(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    design = json.loads(fft.DESIGN.read_text())
+    order = fft.configure_fabric(design, mode)
+    assert sorted(order) == list(range(32))
+    links = json.loads(fft.Path(design["topology"]).read_text())
+    assert len(links) == edges
+    used = [set() for _ in range(33 + routers)]
+    used[32].update(range(8))
+    owners = {}
+    for link in links:
+        assert link["gbps_per_direction"] == 16 * link["lanes"]
+        for ep in (link["ep1"], link["ep2"]):
+            pins = used[ep["outer_id"]]
+            assert not pins.intersection(ep["gty_lanes"])
+            pins.update(ep["gty_lanes"])
+        if link["ep1"]["outer_id"] < 32:
+            owners[link["ep1"]["outer_id"]] = link["ep2"]["outer_id"]
+    assert used[32] == set(range(16))
+    assert all(pins == set(range(lanes)) for pins in used[33:])
+    assert [owners[i] for i in order] == list(range(33, 33 + routers)) * (32 // routers)
+
+
+@pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
+@pytest.mark.parametrize("mode", fft.TOPOLOGIES)
+def test_interleaved_two_transforms(tmp_path, mode):
+    fft.setup(tmp_path)
+    width, height = fft.fft_dimensions(13)
+    _, arrivals, injected, frames = fft.compact_run(
+        tmp_path, 30, fft.pcie_parameters(0.85)[2], 8, 0, results=tmp_path / "results",
+        n=13, transforms=2, topology=mode, interleaved=True, buffered=mode == "mixed")
+    stride = len(arrivals) // 2
+    group = {"striped": 1, "cube": 4}.get(mode, 8)
+    order = [r * group + k for k in range(group) for r in range(32 // group)]
+    for frame, (first, _) in enumerate(frames):
+        base = frame * stride
+        expected = [base + (batch + core) * width + q
+                    for batch in range(0, height, 32) for q in range(width) for core in order]
+        assert sorted(range(base, base + width * height), key=injected.__getitem__) == expected
+        for block, finish in enumerate(first):
+            start = base + block * width
+            assert finish >= max(arrivals[start:start + width]) + 30

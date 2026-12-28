@@ -5,6 +5,7 @@ from contextlib import chdir
 import shutil
 import csv
 import json
+import heapq
 from fractions import Fraction
 from math import ceil
 import re
@@ -15,6 +16,7 @@ from pathlib import Path
 from statistics import mean
 
 from fft_core import Core
+from generate_kintex_topology import TOPOLOGIES, configure_fabric
 from generate_fft_packets import generate_packets
 
 ROOT = Path(__file__).resolve().parent
@@ -120,7 +122,8 @@ def fft_dimensions(n):
 
 
 def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", animation=False,
-                n=10, second_delay=None):
+                n=10, second_delay=None, transforms=1, buffered=False,
+                topology="full", interleaved=False):
     """Export only the network and a small workload descriptor, then run once."""
     import booksim_wrapper as wrapper
     import helpers
@@ -131,21 +134,25 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
     period = Fraction(period)
     with chdir(run):
         design = helpers.read_json(DESIGN)
+        order = configure_fabric(design, topology)
         name = design["design_name"]
         inputs = dict(design=design, validate=True, verbose=False)
         helpers.read_required_inputs(inputs, ["booksim_config"])
         config = inputs["booksim_config"]
-        config.update(fft_workload=1, num_vcs=vcs)
+        config.update(fft_workload=1, num_vcs=vcs, link_rates_file=design["topology"])
         ports = wrapper.export_booksim_topology(inputs, {}, name)
         wrapper.export_routing_table(inputs, {}, ports, name)
         wrapper.export_booksim_config(inputs, name, 1.0)
         spec = dict(first_size=first_size, second_size=second_size, first_delay=delay,
                     second_delay=second_delay, period_num=period.numerator,
-                    period_den=period.denominator, animation=animation)
+                    period_den=period.denominator, animation=animation,
+                    transforms=transforms, buffered=buffered)
+        if interleaved:
+            spec["ingress_order"] = order
         (SRC / "rc_traces" / f"{name}.json").write_text(json.dumps(spec))
     cycles = run_booksim(run, SRC / "rc_configs" / f"{name}.conf")
     samples = first_size * second_size
-    count = 3 * samples - samples // 32
+    count = transforms * (3 * samples - samples // 32)
     arrivals = array("q", [-1]) * count
     injected = array("q", [-1]) * count
     with (run / "packets.csv").open() as stream:
@@ -158,30 +165,36 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
             injected[pid], arrivals[pid] = start, end
     if -1 in arrivals:
         raise RuntimeError("Incomplete FFT simulation")
-    outputs = [[None] * second_size, [None] * first_size]
+    frames = [[[None] * second_size, [None] * first_size] for _ in range(transforms)]
     delays = (delay, second_delay)
     with (run / "blocks.csv").open() as stream:
         rows = csv.reader(stream)
         next(rows)
         for row in rows:
+            frame = int(row.pop(0)) if transforms > 1 else 1
+            if not 1 <= frame <= transforms:
+                raise RuntimeError("Invalid FFT index")
+            outputs = frames[frame - 1]
             phase, block, owner, start, finish = map(int, row)
             if (phase not in (1, 2) or not 0 <= block < len(outputs[phase - 1])
                     or outputs[phase - 1][block] is not None or owner != block % 32
                     or finish - start != delays[phase - 1]):
                 raise RuntimeError("Invalid FFT block timing")
             outputs[phase - 1][block] = finish
-    if any(None in stage for stage in outputs):
+    if any(None in stage for frame in frames for stage in frame):
         raise RuntimeError("Incomplete block timings")
     print(f"Packet {selected} injected {injected[selected]} | arrived {arrivals[selected]}")
     print(f"Mean packet latency: {(sum(arrivals) - sum(injected)) / count:.2f} cycles")
-    (run / "packets.csv").replace(results / "fft_packets_compact.csv")
-    (run / "blocks.csv").replace(results / "fft_blocks.csv")
+    packet_file = "fft_pair_packets.csv" if transforms == 2 else "fft_packets_compact.csv"
+    block_file = "fft_pair_blocks.csv" if transforms == 2 else "fft_blocks.csv"
+    (run / "packets.csv").replace(results / packet_file)
+    (run / "blocks.csv").replace(results / block_file)
     if animation:
         replay_csv = run / "replay.csv"
         shutil.copyfile(replay_csv, run / "full_packets.csv")
         (run / "full_packets.csv").replace(results / "fft_packets.csv")
-        publish_replay(replay_csv, run / "departures.txt")
-    return cycles, arrivals, injected, outputs
+        publish_replay(replay_csv, run / "departures.txt", inputs["topology"])
+    return cycles, arrivals, injected, frames[0] if transforms == 1 else frames
 
 
 def run_booksim(run, config):
@@ -216,8 +229,15 @@ def simulate(run, delay, period=0, vcs=None):
     raise RuntimeError("Packet timing did not converge")
 
 
-def publish_replay(packets, departures):
+def publish_replay(packets, departures, links=None):
     replay = ROOT / "fft-replay"
+    if links is None:
+        design = json.loads((ROOT / DESIGN).read_text())
+        links = json.loads((ROOT / design["topology"]).read_text())
+    with (packets.parent / "fabric.txt").open("w") as file:
+        for link in links:
+            print(link["ep1"]["outer_id"], link["ep2"]["outer_id"], link["lanes"], file=file)
+    (packets.parent / "fabric.txt").replace(replay / "fabric.txt")
     packets.replace(replay / "fft_packets.csv")
     departures.replace(replay / "departures.txt")
     print(f"OMNeT++ replay saved in {replay}")
@@ -294,11 +314,68 @@ def return_transfer(received, period, streaming):
     return min(received), ceil(free)
 
 
-def report(run, outputs, arrivals, injected, delays, period, clock, streaming):
+def consecutive_report(run, frames, arrivals, injected, delays, period, clock, streaming):
+    """Share a full-duplex PCIe interface across both independent transforms."""
+    samples = len(frames[0][0]) * len(frames[0][1])
+    stride = len(arrivals) // 2
+    transfer = ceil(samples * period)
+    returns = []
+    for frame in range(2):
+        end = (frame + 1) * stride
+        received = sorted(arrivals[end - samples:end])
+        if not streaming:
+            received = [received[-1] + transfer] * samples
+        returns.append(received)
+
+    # Serialize samples from both results on the same outgoing PCIe link.
+    def transfers(index):
+        for ready in returns[index]:
+            yield ready, index
+
+    free = 0
+    started = [None, None]
+    finished = [0, 0]
+    for ready, frame in heapq.merge(transfers(0), transfers(1)):
+        free = max(free, ready)
+        if started[frame] is None:
+            started[frame] = ceil(free)
+        free += period
+        finished[frame] = ceil(free)
+
+    offset = 0 if streaming else transfer
+    print(f"PCIe active time per FFT per direction: {transfer} cycles at full utilization")
+    with (run / "stages.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["fft", "stage", "start", "end", "elapsed_cycles"])
+        for i, outputs in enumerate(frames):
+            host_input = (ceil(i * samples * period), ceil((i + 1) * samples * period))
+            rows = stage_rows(outputs, arrivals, injected, delays, offset, i * stride,
+                              host_input, (started[i], finished[i]))
+            print(f"FFT {i + 1} overlapping elapsed spans in host cycles")
+            print_stages(rows)
+            writer.writerows((i + 1, *row) for row in rows)
+    (run / "stages.csv").replace(ROOT / "results/fft_pair_timing.csv")
+    elapsed = max(finished)
+    gap = abs(finished[1] - finished[0])
+    rate = clock * 1_000_000
+    with (run / "pair.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["fft", "host_start", "host_finish", "latency_cycles", "latency_us"])
+        for i, finish in enumerate(finished):
+            start = i * transfer
+            latency = finish - start
+            writer.writerow([i + 1, start, finish, latency, latency / clock])
+            print(f"FFT {i+1}: host cycles {start} -> {finish}, latency {latency} cycles ({latency/clock:.3f} us)")
+    (run / "pair.csv").replace(ROOT / "results/fft_pair.csv")
+    print(f"Completion interval: {gap} cycles ({gap/clock:.3f} us)")
+    if gap:
+        print(f"Rate from completion interval: {rate/gap:,.1f} FFT/s")
+    print(f"Two-FFT elapsed: {elapsed} cycles, average throughput {2*rate/elapsed:,.1f} FFT/s")
+
+
+def stage_rows(outputs, arrivals, injected, delays, offset, base, host_input, host_output):
     total = len(outputs[0]) * len(outputs[1])
     final = 2 * total - total // 32
-    transfer = ceil(total * period)
-    offset = 0 if streaming else transfer
     first, second = outputs
     rows = []
 
@@ -306,23 +383,37 @@ def report(run, outputs, arrivals, injected, delays, period, clock, streaming):
         rows.append((name, start, end, end - start))
 
     def network(name, ids):
-        span(name, offset + min(injected[i] for i in ids),
-             offset + max(arrivals[i] for i in ids))
+        span(name, offset + min(injected[base + i] for i in ids),
+             offset + max(arrivals[base + i] for i in ids))
 
     def compute(name, outputs, delay):
         # Result streaming is counted in the network phase.
         span(name, offset + min(outputs) - delay, offset + max(outputs))
 
-    span("Host to gateway", 0, transfer)
+    span("Host to gateway", *host_input)
     network("Input distribution", range(total))
     compute("FFT stage 1", first, delays[0])
     network("Exchange", range(total, final))
     compute("FFT stage 2", second, delays[1])
     network("Output collection", range(final, final + total))
+    span("Gateway to host", *host_output)
+    span("Host to host", host_input[0], host_output[1])
+    return rows
+
+
+def print_stages(rows):
+    for name, start, end, elapsed in rows:
+        print(f"{name:22} {start:5} -> {end:5}   {elapsed:5} cycles")
+
+
+def report(run, outputs, arrivals, injected, delays, period, clock, streaming):
+    total = len(outputs[0]) * len(outputs[1])
+    final = 2 * total - total // 32
+    transfer = ceil(total * period)
+    offset = 0 if streaming else transfer
     received = [offset + arrivals[i] for i in range(final, final + total)]
     start, finished = return_transfer(received, period, streaming)
-    span("Gateway to host", start, finished)
-    span("Host to host", 0, finished)
+    rows = stage_rows(outputs, arrivals, injected, delays, offset, 0, (0, transfer), (start, finished))
     print(f"PCIe active time per direction: {transfer} cycles at full utilization")
     print("Overlapping elapsed spans in host cycles")
     with (run / "timing.csv").open("w", newline="") as stream:
@@ -331,16 +422,21 @@ def report(run, outputs, arrivals, injected, delays, period, clock, streaming):
         writer.writerows(rows)
     filename = "fft_timing.csv" if streaming else "fft_timing_buffered.csv"
     (run / "timing.csv").replace(ROOT / "results" / filename)
-    for name, start, end, elapsed in rows:
-        print(f"{name:22} {start:5} -> {end:5}   {elapsed:5} cycles")
+    print_stages(rows)
     print(f"End to end: {finished / clock:.3f} us at {clock} MHz")
 
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ffts", type=int, choices=(1, 2), default=1,
+                        help="Number of back-to-back independent transforms in compact mode")
     parser.add_argument("--mode", choices=("compact", "legacy"), default="compact",
                         help="Single-pass block scheduling or iterative full trace")
+    parser.add_argument("--topology", choices=TOPOLOGIES, default="full",
+                        help="Kintex router layout (compact mode)")
+    parser.add_argument("--interleaved", action="store_true",
+                        help="Stream one sample per core in router round-robin order")
     parser.add_argument("--animation", action="store_true",
                         help="Record router hops for OMNeT++ replay")
     parser.add_argument("--packet", type=int, default=0)
@@ -369,13 +465,17 @@ if __name__ == "__main__":
         n = 2 * (args.M.bit_length() - 1)
     if not 10 <= n <= 28 or args.vcs < 1:
         parser.error("Use an FFT exponent from 10 to 28 and a positive VC count")
+    if args.mode == "legacy" and (args.interleaved or args.topology != "full"):
+        parser.error("Use compact mode for topology selection and interleaved ingress")
+    if args.mode == "legacy" and args.ffts > 1:
+        parser.error("Use compact mode for consecutive FFTs")
     if args.mode == "legacy" and n % 2:
         parser.error("Use compact mode for unequal phase block lengths")
     SIZE, second_size = fft_dimensions(n)
     TOTAL = SIZE * second_size
     FINAL = 2 * TOTAL - TOTAL // 32
-    if not 0 <= args.packet < FINAL + TOTAL:
-        parser.error(f"Packet must be in 0..{FINAL + TOTAL - 1}")
+    if not 0 <= args.packet < args.ffts * (FINAL + TOTAL):
+        parser.error(f"Packet must be in 0..{args.ffts * (FINAL + TOTAL) - 1}")
     clock, lanes, period = pcie_parameters(args.pcie_efficiency)
     try:
         core = Core(mhz=args.core_mhz, parallel=args.parallel, real_mults=args.real_mults,
@@ -388,19 +488,33 @@ if __name__ == "__main__":
         if args.compute_cycles < 0:
             parser.error("Block delay cannot be negative")
         delays = (args.compute_cycles, args.compute_cycles)
-        print(f"Manual override: {args.compute_cycles} network cycles per block")
     else:
         delays = tuple(cost[2] for cost in phase_costs)
-        for phase, (size, blocks, cost) in enumerate(
-                zip((SIZE, second_size), (second_size, SIZE), phase_costs), 1):
-            operations, core_cycles, network_cycles = cost
-            print(f"Phase {phase}: {blocks} x {size}-point blocks, {operations} butterflies per block, "
-                  f"{core_cycles} core cycles at {core.mhz:g} MHz = {network_cycles} network cycles")
+
+    design = json.loads((ROOT / DESIGN).read_text())
+    network = json.loads((ROOT / design["booksim_config"]).read_text())
+    print("FFT simulation configuration")
+    print(f"Workload    {args.ffts} × {TOTAL:,} points (n={n}) | {args.mode} mode | "
+          f"animation {'on' if args.animation else 'off'} | packet {args.packet}")
+    print(f"Topology    {args.topology} | {'interleaved' if args.interleaved else 'block-first'} ingress")
+    print(f"Network     {clock:g} MHz | {args.vcs} VCs/input | "
+          f"{network['vc_buf_size']} flits/VC | {network['channel_width']} bits/flit")
+    print(f"Gateway     {args.gateway} | PCIe Gen3 x{lanes} | {args.pcie_efficiency:.1%} efficiency")
+    print(f"Compute     32 cores at {core.mhz:g} MHz | {core.parallel} parallel butterflies/core")
+    if args.compute_cycles is not None:
+        print(f"Override    {args.compute_cycles} network cycles/block for both phases")
+    elif core.butterfly_cycles is not None:
+        print(f"Override    {core.cost} core cycles/butterfly")
+    else:
+        print(f"Butterfly   {core.real_mults} multiplies × {core.mul_cycles} + "
+              f"{core.real_adds} adds/subtracts × {core.add_cycles} = {core.cost} core cycles")
+    for i, (size, blocks) in enumerate(((SIZE, second_size), (second_size, SIZE))):
+        print(f"Phase {i+1}     {blocks} × {size}-point blocks | {phase_costs[i][0]} butterflies/block | "
+              f"{delays[i]} network cycles/block")
+    print(flush=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "results") as folder:
         run = Path(folder)
         streaming = args.gateway == "streaming"
-        print(f"{TOTAL} samples, {args.vcs} VCs per input")
-        print(f"{args.gateway} gateway, PCIe Gen3 x{lanes}, {args.pcie_efficiency:.1%} efficiency")
         pacing = period if streaming else 0
         if args.mode == "legacy":
             cycles, trace, arrivals = simulate(run, delays[0], pacing, args.vcs)
@@ -410,8 +524,12 @@ if __name__ == "__main__":
         else:
             setup(run)
             cycles, arrivals, injected, outputs = compact_run(
-                run, delays[0], pacing, args.vcs, args.packet, animation=args.animation,
-                n=n, second_delay=delays[1])
+                run, delays[0], period, args.vcs, args.packet, animation=args.animation,
+                n=n, second_delay=delays[1], transforms=args.ffts, buffered=not streaming,
+                topology=args.topology, interleaved=args.interleaved)
             last = max(arrivals)
         print(f"BookSim completion: {cycles} cycles | last arrival: {last}")
-        report(run, outputs, arrivals, injected, delays, period, clock, streaming)
+        if args.ffts == 2:
+            consecutive_report(run, outputs, arrivals, injected, delays, period, clock, streaming)
+        else:
+            report(run, outputs, arrivals, injected, delays, period, clock, streaming)

@@ -24,8 +24,9 @@ class Replay : public cSimpleModule {
     vector<const Packet*> activePackets;
     size_t nextPacket = 0, delivered = 0;
     int cyclesPerFrame = 1;
-    array<Point,37> pos;
-    array<cTextFigure*,37> counts{};
+    int nodes = 37;
+    array<Point,41> pos;
+    array<cTextFigure*,41> counts{};
     vector<cOvalFigure*> dots;
     cTextFigure *status = nullptr;
     cTextFigure *detail = nullptr;
@@ -50,7 +51,7 @@ class Replay : public cSimpleModule {
             while (true) {
                 Hop h;
                 if (!(row >> h.node >> h.enter) || !(departures >> h.leave) ||
-                    h.node<0 || h.node>36 || h.leave<h.enter ||
+                    h.node<0 || h.node>=nodes || h.leave<h.enter ||
                     (!p.hops.empty() && h.enter<=p.hops.back().leave))
                     throw cRuntimeError("Bad hop in packet %d",id);
                 p.hops.push_back(h);
@@ -86,24 +87,37 @@ class Replay : public cSimpleModule {
 
     void layout() {
         pos[32]={480,108};
-        for(int g=0;g<4;g++){
-            double y=g<2?244:494;
-            pos[33+g]={g%2?683.0:277.0,y};
-            for(int k=0;k<8;k++) pos[g*8+k]={g%2?907.0:53.0,y+(k-3.5)*29};
-        }
-        ifstream links("links.txt");
-        int a,b,n=0;
+        ifstream links("fabric.txt");
+        bool legacy=!links;
+        if(legacy) links.open("links.txt");
+        vector<tuple<int,int,int>> edges;
+        int a,b,lanes;
         while(links>>a>>b){
-            auto f=new cLineFigure();
-            f->setStart(pos.at(a));
-            f->setEnd(pos.at(b));
-            f->setLineWidth(a<32?1.5:4);
-            f->setLineColor(a<32?"#506782":"#657d99");
-            canvas->addFigure(f);
-            n++;
+            lanes=a<32?1:2;
+            if(!legacy && !(links>>lanes)) throw cRuntimeError("Missing lane count");
+            nodes=max(nodes,1+max(a,b));
+            edges.emplace_back(a,b,lanes);
         }
-        if(n!=42) throw cRuntimeError("Expected 42 links");
-        for(int i=0;i<37;i++){
+        if((nodes!=37 && nodes!=41) || edges.empty()) throw cRuntimeError("Invalid replay fabric");
+        int groups=nodes-33, perGroup=32/groups;
+        array<int,8> used{};
+        for(int g=0;g<groups;g++){
+            double y=groups==4?244+250*(g/2):179+124*(g/2);
+            pos[33+g]={g%2?683.0:277.0,y};
+        }
+        for(auto [src,dst,width]:edges){
+            if(src<32){
+                int g=dst-33, k=used.at(g)++;
+                pos.at(src)={g%2?907.0:53.0,pos.at(dst).y+(k-(perGroup-1)*0.5)*29};
+            }
+            auto f=new cLineFigure();
+            f->setStart(pos.at(src));
+            f->setEnd(pos.at(dst));
+            f->setLineWidth(width==1?1.5:4);
+            f->setLineColor(src<32?"#506782":"#657d99");
+            canvas->addFigure(f);
+        }
+        for(int i=0;i<nodes;i++){
             auto p=pos[i];
             double w=i<32?66:132, h=i<32?24:50;
             auto box=new cRectangleFigure();
@@ -125,7 +139,7 @@ class Replay : public cSimpleModule {
     }
 
     void frame() {
-        array<int,37> waiting{};
+        array<int,41> waiting{};
         int moving=0;
         while (nextPacket < packets.size() && packets[nextPacket].start <= cycle)
             activePackets.push_back(&packets[nextPacket++]);
@@ -179,7 +193,7 @@ class Replay : public cSimpleModule {
             dot->setVisible(true);
         }
         for(size_t j=moving;j<dots.size();j++) dots[j]->setVisible(false);
-        for(int i=32;i<37;i++)
+        for(int i=32;i<nodes;i++)
             counts[i]->setText((to_string(waiting[i])+" at node").c_str());
         string summary="Cycle "+to_string(cycle)+" / "+to_string(last)+"     ·     Active "+to_string(activePackets.size())
             +"     ·     Delivered "+to_string(delivered)+" / "+to_string(packets.size());
@@ -194,10 +208,10 @@ class Replay : public cSimpleModule {
         focus=par("packetId").intValue();
         cyclesPerFrame=par("cyclesPerFrame").intValue();
         if(cyclesPerFrame<1) throw cRuntimeError("cyclesPerFrame must be positive");
-        readTrace();
         canvas=getParentModule()->getCanvas();
         canvas->setAnimationSpeed(2e-9*par("cyclesPerSecond").doubleValue(),this);
         layout();
+        readTrace();
         frame();
         tick=new cMessage("cycle");
         scheduleNext();

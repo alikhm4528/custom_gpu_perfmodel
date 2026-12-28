@@ -11,7 +11,7 @@ Build BookSim and set up Python as described in the [project README](../README.m
 cd fft-replay
 ```
 
-This writes `fft_packets.csv` and `departures.txt` in this directory. Keep the two files from the same simulation run.
+This writes `fft_packets.csv`, `departures.txt` and `fabric.txt` in this directory. Keep all three files from the same simulation run.
 
 ## Build and open Qtenv
 
