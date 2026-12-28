@@ -1,0 +1,146 @@
+{
+    "compute": {
+        "type": "compute",
+        "dimensions": {
+            "x": 8,
+            "y": 8
+        },
+        "phys": [
+            {
+                "x": 1,
+                "y": 1,
+                "fraction_bump_area": 0.03125
+            }
+        ],
+        "fraction_power_bumps": 0.5,
+        "technology": "tech_1",
+        "power": 0,
+        "relay": false,
+        "unit_count": 1,
+        "internal_latency": 3
+    },
+    "pcie_gateway": {
+        "type": "io",
+        "dimensions": {
+            "x": 8,
+            "y": 8
+        },
+        "phys": [
+            {
+                "x": 1,
+                "y": 1,
+                "fraction_bump_area": 0.0625
+            },
+            {
+                "x": 3,
+                "y": 1,
+                "fraction_bump_area": 0.0625
+            },
+            {
+                "x": 5,
+                "y": 1,
+                "fraction_bump_area": 0.0625
+            },
+            {
+                "x": 7,
+                "y": 1,
+                "fraction_bump_area": 0.0625
+            }
+        ],
+        "fraction_power_bumps": 0.5,
+        "technology": "tech_1",
+        "power": 0,
+        "relay": false,
+        "unit_count": 1,
+        "internal_latency": 3,
+        "host": {
+            "pcie_gen": 3,
+            "lanes": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7
+            ],
+            "raw_gbps_per_direction": 64
+        }
+    },
+    "inner_router": {
+        "type": "io",
+        "dimensions": {
+            "x": 8,
+            "y": 8
+        },
+        "phys": [
+            {
+                "x": 1,
+                "y": 1,
+                "fraction_bump_area": 0.03125
+            },
+            {
+                "x": 3,
+                "y": 1,
+                "fraction_bump_area": 0.03125
+            },
+            {
+                "x": 5,
+                "y": 1,
+                "fraction_bump_area": 0.03125
+            },
+            {
+                "x": 7,
+                "y": 1,
+                "fraction_bump_area": 0.03125
+            },
+            {
+                "x": 1,
+                "y": 4,
+                "fraction_bump_area": 0.03125
+            },
+            {
+                "x": 3,
+                "y": 4,
+                "fraction_bump_area": 0.03125
+            },
+            {
+                "x": 5,
+                "y": 4,
+                "fraction_bump_area": 0.03125
+            },
+            {
+                "x": 7,
+                "y": 4,
+                "fraction_bump_area": 0.03125
+            },
+            {
+                "x": 1,
+                "y": 7,
+                "fraction_bump_area": 0.0625
+            },
+            {
+                "x": 3,
+                "y": 7,
+                "fraction_bump_area": 0.0625
+            },
+            {
+                "x": 5,
+                "y": 7,
+                "fraction_bump_area": 0.0625
+            },
+            {
+                "x": 7,
+                "y": 7,
+                "fraction_bump_area": 0.0625
+            }
+        ],
+        "fraction_power_bumps": 0.5,
+        "technology": "tech_1",
+        "power": 0,
+        "relay": true,
+        "unit_count": 1,
+        "internal_latency": 3
+    }
+}

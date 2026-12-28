@@ -1,0 +1,301 @@
+{
+    "chiplets": [
+        {
+            "name": "compute",
+            "position": {
+                "x": 0,
+                "y": 0
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 10,
+                "y": 0
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 20,
+                "y": 0
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 30,
+                "y": 0
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 0,
+                "y": 10
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 10,
+                "y": 10
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 20,
+                "y": 10
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 30,
+                "y": 10
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 60,
+                "y": 0
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 70,
+                "y": 0
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 80,
+                "y": 0
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 90,
+                "y": 0
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 60,
+                "y": 10
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 70,
+                "y": 10
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 80,
+                "y": 10
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 90,
+                "y": 10
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 0,
+                "y": 60
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 10,
+                "y": 60
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 20,
+                "y": 60
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 30,
+                "y": 60
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 0,
+                "y": 70
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 10,
+                "y": 70
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 20,
+                "y": 70
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 30,
+                "y": 70
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 60,
+                "y": 60
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 70,
+                "y": 60
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 80,
+                "y": 60
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 90,
+                "y": 60
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 60,
+                "y": 70
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 70,
+                "y": 70
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 80,
+                "y": 70
+            },
+            "rotation": 0
+        },
+        {
+            "name": "compute",
+            "position": {
+                "x": 90,
+                "y": 70
+            },
+            "rotation": 0
+        },
+        {
+            "name": "pcie_gateway",
+            "position": {
+                "x": 45,
+                "y": 35
+            },
+            "rotation": 0
+        },
+        {
+            "name": "inner_router",
+            "position": {
+                "x": 24,
+                "y": 22
+            },
+            "rotation": 0
+        },
+        {
+            "name": "inner_router",
+            "position": {
+                "x": 64,
+                "y": 22
+            },
+            "rotation": 0
+        },
+        {
+            "name": "inner_router",
+            "position": {
+                "x": 24,
+                "y": 48
+            },
+            "rotation": 0
+        },
+        {
+            "name": "inner_router",
+            "position": {
+                "x": 64,
+                "y": 48
+            },
+            "rotation": 0
+        }
+    ],
+    "interposer_routers": []
+}

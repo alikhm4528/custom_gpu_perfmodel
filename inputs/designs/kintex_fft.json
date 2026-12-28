@@ -1,0 +1,14 @@
+{
+    "design_name": "kintex_fft",
+    "trace": "inputs/traces/fft_jobs.json",
+    "clock_mhz": 500,
+    "technologies": "inputs/technologies/example_technologies.json",
+    "chiplets": "inputs/chiplets/kintex_fft.json",
+    "placement": "inputs/placements/kintex_fft.json",
+    "topology": "inputs/topologies/kintex_fft.json",
+    "packaging": "inputs/packagings/kintex_fft.json",
+    "routing_table": "inputs/routing_tables/kintex_fft.json",
+    "booksim_config": "inputs/booksim_configs/kintex_fft.json",
+    "traffic_by_unit": "inputs/traffic_by_unit/kintex_fft.json",
+    "traffic_by_chiplet": "inputs/traffic_by_chiplet/kintex_fft.json"
+}
