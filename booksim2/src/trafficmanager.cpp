@@ -1225,6 +1225,7 @@ int TrafficManager::_Step(int trace_packets_left)
         }
         _net[subnet]->ReadInputs( );
     }
+    if (fft) fft->advance(_time - _reset_time);
 	if ( !_empty_network ) {
 		_Inject();
 	}

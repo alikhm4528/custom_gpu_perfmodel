@@ -16,6 +16,7 @@ from pathlib import Path
 from statistics import mean
 
 from fft_core import Core
+from fft_memory import Memory, report_memory
 from fft_utilization import report_utilization
 from generate_kintex_topology import TOPOLOGIES, configure_fabric
 from generate_fft_packets import generate_packets
@@ -153,7 +154,8 @@ def resolve_cores(topology, active_cores, active_routers):
 
 def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", animation=False,
                 n=10, second_delay=None, transforms=1, buffered=False,
-                topology="full", interleaved=False, active_cores=None, active_routers=None):
+                topology="full", interleaved=False, active_cores=None, active_routers=None,
+                memory=None):
     """Export only the network and a small workload descriptor, then run once."""
     import booksim_wrapper as wrapper
     import helpers
@@ -186,6 +188,8 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
                     second_delay=second_delay, period_num=period.numerator,
                     period_den=period.denominator, animation=animation,
                     transforms=transforms, buffered=buffered, active_nodes=active_nodes)
+        if memory:
+            spec["memory"] = memory
         if interleaved:
             spec["ingress_order"] = [active_nodes.index(node) for node in order]
         (SRC / "rc_traces" / f"{name}.json").write_text(json.dumps(spec))
@@ -207,6 +211,8 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
     frames = [[[None] * second_size, [None] * first_size] for _ in range(transforms)]
     delays = (delay, second_delay)
     counters = [[0, 0, 0] for _ in range(gateway)]
+    starts = [[None, None] for _ in range(transforms)]
+    memory_rows = {i: dict(core=i, dram_stall_cycles=0) for i in active_nodes}
     with (run / "blocks.csv").open() as stream:
         rows = csv.reader(stream)
         next(rows)
@@ -218,11 +224,28 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
             phase, block, owner, start, finish = map(int, row)
             if (phase not in (1, 2) or not 0 <= block < len(outputs[phase - 1])
                     or outputs[phase - 1][block] is not None or owner != active_nodes[block % active_cores]
-                    or finish - start != delays[phase - 1]):
+                    or finish - start < delays[phase - 1]
+                    or (not memory and finish - start != delays[phase - 1])):
                 raise RuntimeError("Invalid FFT block timing")
             outputs[phase - 1][block] = finish
             counters[owner][phase - 1] += 1
-            counters[owner][2] += finish - start
+            arithmetic = delays[phase - 1]
+            counters[owner][2] += arithmetic
+            if memory:
+                stats = memory["stats"][phase - 1]
+                row = memory_rows[owner]
+                for key, value in stats.items():
+                    row[key] = row.get(key, 0) + value
+                wait = finish - start - arithmetic - stats["sram_stall_cycles"]
+                if wait < 0:
+                    raise RuntimeError("BookSim lacks memory timing. Rebuild with make -C booksim2/src -j4")
+                row["dram_stall_cycles"] += wait
+                old = starts[frame - 1][phase - 1]
+                starts[frame - 1][phase - 1] = start if old is None else min(start, old)
+    if memory:
+        record = dict(settings=memory["settings"], cycles_per_byte=memory["cycles_per_byte"],
+                      starts=starts, cores=list(memory_rows.values()))
+        (run / "memory_stats.json").write_text(json.dumps(record))
     (run / "core_activity.json").write_text(json.dumps(counters))
     if any(None in stage for frame in frames for stage in frame):
         raise RuntimeError("Incomplete block timings")
@@ -362,6 +385,11 @@ def return_transfer(received, period, streaming):
     return min(received), ceil(free)
 
 
+def phase_starts(run, frame):
+    path = run / "memory_stats.json"
+    return json.loads(path.read_text())["starts"][frame] if path.exists() else None
+
+
 def consecutive_report(run, frames, arrivals, injected, delays, period, clock, streaming, active_cores=32):
     """Share a full-duplex PCIe interface across both independent transforms."""
     samples = len(frames[0][0]) * len(frames[0][1])
@@ -398,7 +426,7 @@ def consecutive_report(run, frames, arrivals, injected, delays, period, clock, s
         for i, outputs in enumerate(frames):
             host_input = (ceil(i * samples * period), ceil((i + 1) * samples * period))
             rows = stage_rows(outputs, arrivals, injected, delays, offset, i * stride,
-                              host_input, (started[i], finished[i]), active_cores)
+                              host_input, (started[i], finished[i]), active_cores, phase_starts(run, i))
             print(f"FFT {i + 1} overlapping elapsed spans in host cycles")
             print_stages(rows)
             writer.writerows((i + 1, *row) for row in rows)
@@ -422,7 +450,7 @@ def consecutive_report(run, frames, arrivals, injected, delays, period, clock, s
     return elapsed
 
 
-def stage_rows(outputs, arrivals, injected, delays, offset, base, host_input, host_output, active_cores=32):
+def stage_rows(outputs, arrivals, injected, delays, offset, base, host_input, host_output, active_cores=32, starts=None):
     total = len(outputs[0]) * len(outputs[1])
     final = 2 * total - total // active_cores
     first, second = outputs
@@ -435,15 +463,16 @@ def stage_rows(outputs, arrivals, injected, delays, offset, base, host_input, ho
         span(name, offset + min(injected[base + i] for i in ids),
              offset + max(arrivals[base + i] for i in ids))
 
-    def compute(name, outputs, delay):
+    def compute(name, outputs, phase):
         # Result streaming is counted in the network phase.
-        span(name, offset + min(outputs) - delay, offset + max(outputs))
+        begin = starts[phase] if starts else min(outputs) - delays[phase]
+        span(name, offset + begin, offset + max(outputs))
 
     span("Host to gateway", *host_input)
     network("Input distribution", range(total))
-    compute("FFT stage 1", first, delays[0])
+    compute("FFT stage 1", first, 0)
     network("Exchange", range(total, final))
-    compute("FFT stage 2", second, delays[1])
+    compute("FFT stage 2", second, 1)
     network("Output collection", range(final, final + total))
     span("Gateway to host", *host_output)
     span("Host to host", host_input[0], host_output[1])
@@ -462,7 +491,8 @@ def report(run, outputs, arrivals, injected, delays, period, clock, streaming, a
     offset = 0 if streaming else transfer
     received = [offset + arrivals[i] for i in range(final, final + total)]
     start, finished = return_transfer(received, period, streaming)
-    rows = stage_rows(outputs, arrivals, injected, delays, offset, 0, (0, transfer), (start, finished), active_cores)
+    rows = stage_rows(outputs, arrivals, injected, delays, offset, 0, (0, transfer), (start, finished), active_cores,
+                      phase_starts(run, 0))
     print(f"PCIe active time per direction: {transfer} cycles at full utilization")
     print("Overlapping elapsed spans in host cycles")
     with (run / "timing.csv").open("w", newline="") as stream:
@@ -509,7 +539,30 @@ if __name__ == "__main__":
     parser.add_argument("--compute-cycles", type=int, help="Override whole block delay in network cycles")
     parser.add_argument("--pcie-efficiency", type=float, default=0.85)
     parser.add_argument("--gateway", choices=("streaming", "buffered"), default="streaming")
+    parser.add_argument("--memory", choices=("ideal", "ddr3"),
+                        help="Default ideal. Any memory setting enables DDR3 automatically.")
+    mem = parser.add_argument_group("Private memory per compute core")
+    mem.add_argument("--cache-kib", type=int, help="SRAM capacity in KiB (16)")
+    mem.add_argument("--cache-line-bytes", type=int, help="Adjacent bytes per cache line (64)")
+    mem.add_argument("--prefetch-lines", type=int, help="Maximum contiguous lines per fetch (4)")
+    mem.add_argument("--sram-cycles", type=int, help="SRAM port latency in core cycles (2)")
+    mem.add_argument("--sram-bytes-per-cycle", type=int, help="Bytes per core cycle per port (32)")
+    mem.add_argument("--dram-latency-ns", type=float, help="First data latency in ns (40)")
+    mem.add_argument("--dram-bandwidth", dest="dram_gbytes_per_sec", type=float, help="DDR bandwidth in decimal GB/s per chip (3.2)")
     args = parser.parse_args()
+    settings = {k: v for k, v in vars(args).items()
+                if k in Memory.__dataclass_fields__ and v is not None}
+    if args.memory == "ideal" and settings:
+        parser.error("Remove memory settings when selecting ideal memory")
+    if args.memory == "ddr3" or settings:
+        if args.mode == "legacy":
+            parser.error("Use compact mode for private DDR3 memory")
+        try:
+            mem_config = Memory(**settings)
+        except ValueError as error:
+            parser.error(str(error))
+    else:
+        mem_config = None
     if not 0 < args.pcie_efficiency <= 1:
         parser.error("PCIe efficiency must be in (0, 1]")
     n = 10 if args.n is None else args.n
@@ -553,6 +606,7 @@ if __name__ == "__main__":
 
     design = json.loads((ROOT / DESIGN).read_text())
     network = json.loads((ROOT / design["booksim_config"]).read_text())
+    memory = mem_config.build((SIZE, second_size), delays, clock, core.mhz) if mem_config else None
     print("FFT simulation configuration")
     print(f"Workload    {args.ffts} × {TOTAL:,} points (n={n}) | {args.mode} mode | "
           f"animation {'on' if args.animation else 'off'} | packet {args.packet}")
@@ -565,6 +619,13 @@ if __name__ == "__main__":
           f"{network['vc_buf_size']} flits/VC | {network['channel_width']} bits/flit")
     print(f"Gateway     {args.gateway} | PCIe Gen3 x{lanes} | {args.pcie_efficiency:.1%} efficiency")
     print(f"Compute     {args.active_cores} cores at {core.mhz:g} MHz | {core.parallel} parallel butterflies/core")
+    if mem_config:
+        print(f"Memory      Private DDR3 {mem_config.dram_gbytes_per_sec:g} GB/s, {mem_config.dram_latency_ns:g} ns | "
+              f"{mem_config.cache_kib} KiB SRAM/core | {mem_config.cache_line_bytes} B/line | "
+              f"up to {mem_config.prefetch_lines} lines/fetch")
+        print(f"SRAM        {mem_config.sram_cycles} core cycles | {mem_config.sram_bytes_per_cycle} B/cycle/port")
+    else:
+        print("Memory      Ideal")
     if args.compute_cycles is not None:
         print(f"Override    {args.compute_cycles} network cycles/block for both phases")
     elif core.butterfly_cycles is not None:
@@ -574,7 +635,7 @@ if __name__ == "__main__":
               f"{core.real_adds} adds/subtracts × {core.add_cycles} = {core.cost} core cycles")
     for i, (size, blocks) in enumerate(((SIZE, second_size), (second_size, SIZE))):
         print(f"Phase {i+1}     {blocks} × {size}-point blocks | {phase_costs[i][0]} butterflies/block | "
-              f"{delays[i]} network cycles/block")
+              f"{delays[i]} network cycles/block" + (" before memory stalls" if memory else ""))
     print(flush=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "results") as folder:
         run = Path(folder)
@@ -597,7 +658,7 @@ if __name__ == "__main__":
                 run, delays[0], period, args.vcs, args.packet, animation=args.animation,
                 n=n, second_delay=delays[1], transforms=args.ffts, buffered=not streaming,
                 topology=args.topology, interleaved=args.interleaved, active_cores=args.active_cores,
-                active_routers=args.active_routers)
+                active_routers=args.active_routers, memory=memory)
             last = max(arrivals)
         print(f"BookSim completion: {cycles} cycles | last arrival: {last}")
         if args.ffts == 2:
@@ -607,3 +668,5 @@ if __name__ == "__main__":
         report_utilization(run, ROOT / "results", core, clock, period, elapsed, args.ffts,
                            phase_costs, override=args.compute_cycles is not None,
                            topology=args.topology, interleaved=args.interleaved)
+        if memory:
+            report_memory(run, ROOT / "results", elapsed, args.ffts)

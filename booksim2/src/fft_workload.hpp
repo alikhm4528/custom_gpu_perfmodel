@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <functional>
 #include <utility>
+#include <tuple>
 
 using PacketTime = std::pair<long, long>; // release cycle, packet ID
 using ReadyPackets = std::map<int, std::priority_queue<PacketTime,
@@ -38,6 +39,26 @@ class FftWorkload {
     std::unordered_map<int, std::vector<Hop>> activeRoutes;
     std::ofstream routes, departures;
 
+    // Each owner has a private, half-duplex DDR data bus. A positive plan
+    // entry is local work, a negative entry is a blocking transfer in bytes.
+    struct Memory {
+        double busFree = 0;
+        long start = 0;
+        size_t step = 0;
+        bool running = false;
+    };
+    std::vector<Memory> memory;
+    std::vector<int> plan[2];
+    double latency = 0, cyclesPerByte = 0;
+    std::vector<unsigned char> received;
+    // Cycle, block, sample. A sample of -1 resumes the core's cache program.
+    using Event = std::tuple<long, int, int>;
+    std::priority_queue<Event, std::vector<Event>, std::greater<Event>> events;
+    long transfer(int owner, long cycle, int bytes);
+    void store(int index, int sample, long cycle);
+    void resume(int index, long cycle);
+    void emit(int index, long start, long finish);
+
     int target(int id) const;
     void receive(int block, long cycle);
     void runReady(int owner);
@@ -48,6 +69,7 @@ public:
     int count() const { return transforms * packetsPerFFT; }
     int destination(int id) const;
     void recordHop(int id, int router, long cycle, bool leaving);
+    void advance(long cycle);
     void retire(int id, long injected, long cycle);
 };
 
