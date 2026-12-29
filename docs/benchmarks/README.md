@@ -91,12 +91,12 @@ compared with 126,929 cycles with four.
 
 Use the [private memory settings](../memory/README.md) to compare two
 interleaved 2¹⁹-point transforms at 500 MHz with eight parallel butterflies
-per core.
+per core. The DDR3 rows below use unlimited receive buffering.
 
 ```bash
 .venv/bin/python run_fft.py --n 19 --ffts 2 --topology star --interleaved --memory ideal
-.venv/bin/python run_fft.py --n 19 --ffts 2 --topology star --interleaved --cache-kib 16
-.venv/bin/python run_fft.py --n 19 --ffts 2 --topology star --interleaved --cache-kib 2
+.venv/bin/python run_fft.py --n 19 --ffts 2 --topology star --interleaved --rx-buffer-samples 0 --cache-kib 16
+.venv/bin/python run_fft.py --n 19 --ffts 2 --topology star --interleaved --rx-buffer-samples 0 --cache-kib 2
 ```
 
 Save the reports between runs to keep all three sets of results.
@@ -118,3 +118,30 @@ counts line lookups per stage, including hits on prefetched lines. DDR bus
 utilization counts transferred bytes against peak bandwidth over the full
 run. Block duration includes memory stalls. Core utilization counts arithmetic
 only. Waiting for input stores before a block starts is outside its stalls.
+
+
+## Receive buffer comparison
+
+Two interleaved 2¹⁹-point FFTs on the eight-core star, 500 MHz, eight parallel
+butterflies per core, 16 KiB cache, 3.2 GB/s DDR3 and 40 ns first-data latency.
+Change the sample count to reproduce a row. A value of 0 selects the previous
+unlimited DDR3 receiver.
+
+```bash
+make -C booksim2/src -j4
+.venv/bin/python run_fft.py --n 19 --ffts 2 --topology star --interleaved --memory ddr3 --cache-kib 16 --rx-buffer-samples 256
+```
+
+| Slots per core | Peak slots used | Blocked cycles per core (mean) | Total cycles | Total ms | FFT/s |
+|---|---:|---:|---:|---:|---:|
+| Unlimited | 162 | 0.0 | 2,498,919 | 4.997838 | 400.2 |
+| 4 | 4 | 1,427,279.4 | 2,693,516 | 5.387032 | 371.3 |
+| 64 | 64 | 84,691.6 | 2,499,087 | 4.998174 | 400.1 |
+| 256 | 162 | 0.0 | 2,498,919 | 4.997838 | 400.2 |
+| 1024 | 162 | 0.0 | 2,498,919 | 4.997838 | 400.2 |
+
+The default 256 slots hold the observed peak of 162 samples. At 64 slots,
+blocked launches overlap other work, adding only 168 cycles to the batch.
+At four slots, the batch takes 7.79% longer. These results depend on the
+[partial write policy](../memory/README.md#receive-buffers-and-backpressure)
+and the selected traffic pattern.

@@ -613,7 +613,8 @@ TrafficManager::TrafficManager( const Configuration &config, const vector<Networ
 			fft.reset(new FftWorkload(input_file, ready_packets));
 			if (fft->gatewayId() >= _nodes)
 				Error("FFT gateway outside network");
-			rc_num_packets = fft->count();
+			fft->attachReceivers(_net[0]->GetEject(), [this]() { return _time - _reset_time; });
+            rc_num_packets = fft->count();
 			_max_samples = 1;
 			_warmup_periods = 0;
 			_sample_period = numeric_limits<int>::max();
@@ -2411,6 +2412,7 @@ void TrafficManager::DisplayOverallStats( ostream & os ) const {
 		if (rc_mode == "trace") {
             // Count actual directed link launches, including all transit hops.
             // Exclude local injection/ejection channels and credit wires.
+            if (c == 0 && fft) fft->reportReceivers(_time - _reset_time);
             if (c == 0 && _net.size() == 1 && report_link_activity) {
                 for (auto channel : _net[0]->GetChannels()) {
                     const auto &activity = channel->GetActivity();

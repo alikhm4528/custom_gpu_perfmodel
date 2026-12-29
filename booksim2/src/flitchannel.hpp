@@ -43,6 +43,7 @@
 //  $Id$
 // ----------------------------------------------------------------------
 
+#include <functional>
 #include "channel.hpp"
 #include "flit.hpp"
 
@@ -75,7 +76,12 @@ public:
   // A directed channel accepts another flit once serialization completes.
   void SetSerializationCycles(int cycles) { _serializationCycles = cycles; }
   int GetSerializationCycles() const { return _serializationCycles; }
-  bool CanSend() const { return GetSimTime() >= _nextLaunch; }
+  // Optional endpoint admission. Only call once the router has a flit
+  // ready to launch. Success reserves space even while it is in flight.
+  void SetAdmission(std::function<bool()> admit) { _admit = admit; }
+  bool TryLaunch() {
+    return GetSimTime() >= _nextLaunch && (!_admit || _admit());
+  }
 
   // Send flit 
   virtual void Send(Flit * flit);
@@ -99,6 +105,7 @@ private:
   // Statistics for Activity Factors
   vector<int> _active;
   int _idle;
+  std::function<bool()> _admit;
   int _serializationCycles = 1;
   long long _nextLaunch = 0;
 };

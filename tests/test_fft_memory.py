@@ -106,3 +106,51 @@ def test_bandwidth_and_latency_change_completion(tmp_path):
     assert ticks("slow", dram_gbytes_per_sec=0.4) > baseline
     assert ticks("latency", dram_latency_ns=200) > baseline
     assert ticks("narrow", sram_bytes_per_cycle=1) > baseline
+
+
+@pytest.mark.parametrize("capacity", [-1, 2**31])
+def test_invalid_rx_capacity(capacity):
+    with pytest.raises(ValueError):
+        Memory(rx_buffer_samples=capacity)
+
+
+@booksim
+def test_unlimited_and_sufficient_space_match(tmp_path):
+    previous = simulate(tmp_path / "unlimited", Memory(rx_buffer_samples=0))
+    roomy = simulate(tmp_path / "roomy", Memory(rx_buffer_samples=4096))
+    assert previous == roomy
+    stats = json.loads((tmp_path / "roomy/memory_stats.json").read_text())
+    for row in stats["cores"]:
+        assert 0 < row["rx_peak_samples"] < 4096
+        assert row["rx_blocked_cycles"] == row["rx_extra_writes"] == 0
+
+
+@booksim
+def test_backpressure_reaches_gateway(tmp_path):
+    unlimited, earlier, _ = simulate(tmp_path / "baseline", Memory(rx_buffer_samples=0),
+                                     n=12, transforms=1)
+    arrivals, injected, _ = simulate(tmp_path / "tight", Memory(rx_buffer_samples=1),
+                                     n=12, transforms=1)
+    # One slot cannot combine four samples. Masked writes must still drain,
+    # and the gateway's injection time must reflect upstream credit stalls.
+    assert max(injected[:4096]) > max(earlier[:4096])
+    assert max(arrivals) > max(unlimited)
+    assert len(arrivals) == len(unlimited)
+    stats = json.loads((tmp_path / "tight/memory_stats.json").read_text())
+    for row in stats["cores"]:
+        assert row["rx_peak_samples"] == 1
+        assert row["rx_blocked_cycles"] > 0
+        assert row["rx_admitted_samples"] == 2 * 4096 // 8
+        assert row["rx_partial_writes"] == row["rx_admitted_samples"]
+        assert row["dram_write_bytes"] == 16 * row["rx_partial_writes"]
+
+
+@booksim
+def test_partial_groups_across_frames(tmp_path):
+    simulate(tmp_path / "two", Memory(rx_buffer_samples=5))
+    stats = json.loads((tmp_path / "two/memory_stats.json").read_text())
+    for row in stats["cores"]:
+        assert row["rx_peak_samples"] == 5
+        assert row["rx_admitted_samples"] == 1024
+        assert row["rx_extra_writes"] > 0
+        assert row["dram_write_bytes"] == 4096 + 16 * row["rx_extra_writes"]

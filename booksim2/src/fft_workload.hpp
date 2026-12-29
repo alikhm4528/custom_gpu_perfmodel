@@ -3,6 +3,7 @@
 
 #include <fstream>
 #include <map>
+#include <list>
 #include <queue>
 #include <vector>
 #include <unordered_map>
@@ -41,7 +42,19 @@ class FftWorkload {
 
     // Each owner has a private, half-duplex DDR data bus. A positive plan
     // entry is local work, a negative entry is a blocking transfer in bytes.
+    struct Receiver {
+        int used = 0, peak = 0;
+        long blocked = 0, partialWrites = 0, extraWrites = 0, admitted = 0;
+        // Incomplete 16-byte groups in arrival order, indexed by group ID.
+        using Groups = std::list<std::pair<int, int>>;
+        Groups groups;
+        std::unordered_map<int, Groups::iterator> pending;
+        std::queue<std::pair<long, int>> completions;
+        void release(long cycle);
+    };
+    int rxCapacity = 0;
     struct Memory {
+        Receiver rx;
         double busFree = 0;
         long start = 0;
         size_t step = 0;
@@ -55,6 +68,7 @@ class FftWorkload {
     using Event = std::tuple<long, int, int>;
     std::priority_queue<Event, std::vector<Event>, std::greater<Event>> events;
     long transfer(int owner, long cycle, int bytes);
+    long flush(int owner, Receiver::Groups::iterator group, long cycle);
     void store(int index, int sample, long cycle);
     void resume(int index, long cycle);
     void emit(int index, long start, long finish);
@@ -65,6 +79,10 @@ class FftWorkload {
 
 public:
     FftWorkload(std::istream &description, ReadyPackets &queues);
+    void attachReceivers(const std::vector<class FlitChannel *> &channels,
+                         std::function<long()> clock);
+    bool reserve(int owner, long cycle, bool network);
+    void reportReceivers(long cycle);
     int gatewayId() const { return gateway; }
     int count() const { return transforms * packetsPerFFT; }
     int destination(int id) const;

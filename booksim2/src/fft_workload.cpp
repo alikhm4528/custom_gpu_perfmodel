@@ -1,4 +1,5 @@
 #include "fft_workload.hpp"
+#include "flitchannel.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -63,6 +64,8 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
             if (plan[phase].empty())
                 throw std::runtime_error("Empty FFT cache plan");
         }
+        rxCapacity = settings.at("settings").value("rx_buffer_samples", 0);
+        if (rxCapacity < 0) throw std::runtime_error("Invalid receive buffer capacity");
         memory.resize(cores);
         // Four adjacent 4-byte samples form one x16 DDR3 BL8 store.
         received.resize(static_cast<size_t>(transforms) * 2 * inputs / 4);
@@ -142,14 +145,86 @@ long FftWorkload::transfer(int owner, long cycle, int bytes) {
     return static_cast<long>(std::ceil(bus));
 }
 
+void FftWorkload::attachReceivers(const std::vector<FlitChannel *> &channels,
+                                  std::function<long()> clock) {
+    if (memory.empty()) return;
+    for (int owner = 0; owner < cores; ++owner) {
+        channels.at(physical[owner])->SetAdmission([this, owner, clock]() {
+            return reserve(owner, clock(), true);
+        });
+    }
+}
+
+void FftWorkload::Receiver::release(long cycle) {
+    while (!completions.empty() && completions.front().first <= cycle) {
+        used -= completions.front().second;
+        completions.pop();
+    }
+}
+
+long FftWorkload::flush(int owner, Receiver::Groups::iterator group, long cycle) {
+    auto &rx = memory[owner].rx;
+    const long done = transfer(owner, cycle, 16);
+    rx.completions.emplace(done, group->second);
+    if (group->second < 4) ++rx.partialWrites;
+    rx.pending.erase(group->first);
+    rx.groups.erase(group);
+    return done;
+}
+
+bool FftWorkload::reserve(int owner, long cycle, bool network) {
+    auto &state = memory[owner];
+    auto &rx = state.rx;
+    rx.release(cycle);
+    if (rxCapacity && rx.used >= rxCapacity) {
+        if (network) ++rx.blocked;
+        // The missing partners may be behind the stalled flit. Issue an
+        // oldest-first masked burst when the bus has space for its data.
+        if (!rx.groups.empty() && state.busFree <= cycle + latency) {
+            flush(owner, rx.groups.begin(), cycle);
+            ++rx.extraWrites;
+        }
+        return false;
+    }
+    ++rx.admitted;
+    rx.peak = std::max(rx.peak, ++rx.used);
+    return true;
+}
+
+void FftWorkload::reportReceivers(long cycle) {
+    if (memory.empty()) return;
+    nlohmann::json rows;
+    for (int owner = 0; owner < cores; ++owner) {
+        auto &rx = memory[owner].rx;
+        rx.release(cycle);
+        if (rx.used || !rx.groups.empty() || !rx.completions.empty() ||
+            rx.admitted != 2L * inputs * transforms / cores)
+            throw std::runtime_error("Incomplete FFT receive buffer drain");
+        rows.push_back({{"core", physical[owner]}, {"rx_peak_samples", rx.peak},
+                        {"rx_blocked_cycles", rx.blocked}, {"rx_admitted_samples", rx.admitted},
+                        {"rx_partial_writes", rx.partialWrites}, {"rx_extra_writes", rx.extraWrites}});
+    }
+    std::ofstream out("receivers.json");
+    out << rows;
+    if (!out) throw std::runtime_error("Cannot write FFT receive counters");
+}
+
 void FftWorkload::store(int index, int sample, long cycle) {
     const int block = index % blocksPerFFT;
     const int base = index / blocksPerFFT * (2 * inputs);
     const int offset = block < secondSize ? block * firstSize
                        : inputs + (block - secondSize) * secondSize;
-    auto &count = received.at((base + offset + sample) / 4);
-    if (++count == 4)
-        cycle = transfer(index % cores, cycle, 16);
+    const int key = (base + offset + sample) / 4;
+    auto &rx = memory[index % cores].rx;
+    auto inserted = rx.pending.emplace(key, rx.groups.end());
+    if (inserted.second)
+        inserted.first->second = rx.groups.emplace(rx.groups.end(), key, 0);
+    auto group = inserted.first->second;
+    ++group->second;
+    // Always commit the last fragment. Earlier masked writes to this
+    // address finish first because all stores use the same ordered bus.
+    if (++received.at(key) == 4)
+        cycle = flush(index % cores, group, cycle);
     receive(index, cycle);
     if (!blocks[index].remaining) runReady(index % cores);
 }
@@ -159,7 +234,8 @@ void FftWorkload::advance(long cycle) {
         auto [when, index, sample] = events.top();
         events.pop();
         if (sample < 0) resume(index, when);
-        else store(index, sample, when);
+        else if (reserve(index % cores, when, false)) store(index, sample, when);
+        else events.emplace(when + 1, index, sample);
     }
 }
 

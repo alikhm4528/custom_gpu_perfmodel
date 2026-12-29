@@ -2,7 +2,7 @@
 
 [Project README](../../README.md) · Run commands from the repository root.
 
-[Memory.program()](../../fft_memory.py#L30) builds a deterministic schedule
+[Memory.program()](../../fft_memory.py#L33) builds a deterministic schedule
 for one block of each size. All cores reuse the schedule. Every block starts
 with an empty cache and retains its lines across FFT stages. The controller
 applies a fixed replacement and read-ahead policy. There is no run-time

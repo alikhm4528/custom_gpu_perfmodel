@@ -41,11 +41,11 @@ FFT has 1,024 + 896 + 1,024 = 2,944 packets.
 | Decision | When | Implementation |
 |---|---|---|
 | Block sizes, arithmetic cycles, active cores and input permutation | Before BookSim | [Runner](../../run_fft.py#L155) and [Core.block()](../../fft_core.py#L34) |
-| Sample grouping, line order, hits, misses, read-ahead and dirty evictions | Once per phase plan in Python | [Memory.program()](../../fft_memory.py#L30) |
-| SRAM port cycles, transfer sizes and clock conversions | Before BookSim | [Memory.build()](../../fft_memory.py#L89) |
-| Packet arrivals and completion of input stores | During simulation | [retire()](../../booksim2/src/fft_workload.cpp#L240) and [store()](../../booksim2/src/fft_workload.cpp#L145) |
-| DRAM contention, actual transfer finish and core wake-up | During simulation | [transfer()](../../booksim2/src/fft_workload.cpp#L137) and [resume()](../../booksim2/src/fft_workload.cpp#L166) |
-| Block completion, output readiness, network injection and routing | During simulation | [emit()](../../booksim2/src/fft_workload.cpp#L202) and [TrafficManager](../../booksim2/src/trafficmanager.cpp#L1228) |
+| Cache line order, hits, misses, read-ahead and dirty evictions | Once per phase plan in Python | [Memory.program()](../../fft_memory.py#L33) |
+| SRAM port cycles, transfer sizes and clock conversions | Before BookSim | [Memory.build()](../../fft_memory.py#L92) |
+| Packet arrivals, buffer admission and input stores | During simulation | [retire()](../../booksim2/src/fft_workload.cpp#L316) and [store()](../../booksim2/src/fft_workload.cpp#L212) |
+| DRAM contention, actual transfer finish and core wake-up | During simulation | [transfer()](../../booksim2/src/fft_workload.cpp#L140) and [resume()](../../booksim2/src/fft_workload.cpp#L242) |
+| Block completion, output readiness, network injection and routing | During simulation | [emit()](../../booksim2/src/fft_workload.cpp#L278) and [TrafficManager](../../booksim2/src/trafficmanager.cpp#L1229) |
 
 With fixed parameters, two blocks of the same size have the same cache
 plan. Their elapsed times can differ because packets and competing stores
@@ -54,26 +54,28 @@ hit sequence. The model assumes a fresh cache for each block.
 
 ## Follow a block through the code
 
-1. [run_fft.py](../../run_fft.py#L609) builds the plan for each phase.
+1. [run_fft.py](../../run_fft.py#L623) builds the plan for each phase.
    [compact_run()](../../run_fft.py#L192) attaches the plans to the temporary
    BookSim workload JSON. The file lives under
    `booksim2/src/rc_traces/kintex_fft.json` inside the temporary run directory.
    The runner removes this directory when it exits.
 2. [TrafficManager](../../booksim2/src/trafficmanager.cpp#L613) creates
-   [FftWorkload](../../booksim2/src/fft_workload.cpp#L7). Its
+   [FftWorkload](../../booksim2/src/fft_workload.cpp#L8). Its
    [state](../../booksim2/src/fft_workload.hpp) includes pending blocks,
    one bus timestamp and program position per active core, and an event queue.
-3. When a packet [retires](../../booksim2/src/trafficmanager.cpp#L1185),
+3. The [receive buffer](../memory/README.md#receive-buffers-and-backpressure)
+   must have room before the destination router can eject a sample.
+   When a packet [retires](../../booksim2/src/trafficmanager.cpp#L1186),
    the scheduler updates the input count. In DDR3 mode, the fourth arrival
-   for each group of four adjacent samples issues a 16-byte store. A
+   for each group of four adjacent samples commits the final 16-byte burst. A
    phase-one output that stays local schedules its own store event
    without consuming a network packet.
-4. [runReady()](../../booksim2/src/fft_workload.cpp#L182) waits for the
+4. [runReady()](../../booksim2/src/fft_workload.cpp#L258) waits for the
    block's inputs and the previous block on that core. The earliest start
    is the later of the final input completion and the core's free time.
    Blocks on a core run in assigned order.
-5. Before injection each network tick, [the traffic manager](../../booksim2/src/trafficmanager.cpp#L1228)
-   calls [advance()](../../booksim2/src/fft_workload.cpp#L157).
+5. Before injection each network tick, [the traffic manager](../../booksim2/src/trafficmanager.cpp#L1229)
+   calls [advance()](../../booksim2/src/fft_workload.cpp#L232).
    It processes due events. A negative sample marker resumes the cache
    program. A nonnegative sample index delivers a local result.
 6. Each program step schedules its own completion. Once all steps finish,
@@ -81,7 +83,7 @@ hit sequence. The model assumes a fresh cache for each block.
    packet may wait for injection even after its release cycle. A busy bus
    can therefore delay downstream blocks and the host's final output.
 7. [The runner](../../run_fft.py#L211) validates the block records and
-   separates arithmetic from stalls. [report_memory()](../../fft_memory.py#L97)
+   separates arithmetic from stalls. [report_memory()](../../fft_memory.py#L100)
    writes the [memory counters](../memory/README.md#memory-reports).
    With ideal memory, the scheduler skips the cache program and adds the
    arithmetic delay directly to the block start.

@@ -8,6 +8,7 @@ from math import ceil, isfinite
 
 @dataclass(frozen=True)
 class Memory:
+    rx_buffer_samples: int = 256
     cache_kib: int = 16
     cache_line_bytes: int = 64
     prefetch_lines: int = 4
@@ -17,6 +18,8 @@ class Memory:
     dram_gbytes_per_sec: float = 3.2  # decimal GB/s, one x16 chip at 1600 MT/s
 
     def __post_init__(self):
+        if not 0 <= self.rx_buffer_samples <= 2**31 - 1:
+            raise ValueError("Receive buffer size must be in 0..2147483647 samples (0 = unlimited)")
         line = self.cache_line_bytes
         if line < 16 or line & (line - 1) or line * 2 > self.cache_kib * 1024:
             raise ValueError("Use power-of-two lines of at least 16 B and space for two lines")
@@ -118,4 +121,7 @@ def report_memory(run, results, elapsed, transforms):
     print(f"  DDR read {average('dram_read_bytes'):,.0f} B | write {average('dram_write_bytes'):,.0f} B")
     print(f"  In-block stalls: SRAM {average('sram_stall_cycles'):,.0f} | "
           f"DDR {average('dram_stall_cycles'):,.0f} network cycles")
+    print(f"  RX peak {max(r['rx_peak_samples'] for r in rows):,} samples (busiest core) | "
+          f"router blocked {average('rx_blocked_cycles'):,.1f} cycles/core | "
+          f"extra DDR writes {average('rx_extra_writes'):,.1f}/core")
     print(f"  Details in results/{prefix}_memory.csv")

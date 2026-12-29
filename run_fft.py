@@ -243,6 +243,18 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
                 old = starts[frame - 1][phase - 1]
                 starts[frame - 1][phase - 1] = start if old is None else min(start, old)
     if memory:
+        rx_path = run / "receivers.json"
+        if not rx_path.is_file():
+            raise RuntimeError("Missing receive counters. Rebuild with make -C booksim2/src -j4")
+        receivers = json.loads(rx_path.read_text())
+        if [r["core"] for r in receivers] != active_nodes:
+            raise RuntimeError("Receive counters do not match active nodes")
+        for receiver in receivers:
+            row = memory_rows[receiver["core"]]
+            row.update(receiver)
+            # The static plan includes one 16-byte burst per group. Each
+            # pressure flush adds a masked burst before that final write.
+            row["dram_write_bytes"] += 16 * row["rx_extra_writes"]
         record = dict(settings=memory["settings"], cycles_per_byte=memory["cycles_per_byte"],
                       starts=starts, cores=list(memory_rows.values()))
         (run / "memory_stats.json").write_text(json.dumps(record))
@@ -542,6 +554,8 @@ if __name__ == "__main__":
     parser.add_argument("--memory", choices=("ideal", "ddr3"),
                         help="Default ideal. Any memory setting enables DDR3 automatically.")
     mem = parser.add_argument_group("Private memory per compute core")
+    mem.add_argument("--rx-buffer-samples", type=int,
+                     help="DDR receive slots per core, one 4-byte sample each (256, 0 = unlimited)")
     mem.add_argument("--cache-kib", type=int, help="SRAM capacity in KiB (16)")
     mem.add_argument("--cache-line-bytes", type=int, help="Adjacent bytes per cache line (64)")
     mem.add_argument("--prefetch-lines", type=int, help="Maximum contiguous lines per fetch (4)")
@@ -623,6 +637,8 @@ if __name__ == "__main__":
         print(f"Memory      Private DDR3 {mem_config.dram_gbytes_per_sec:g} GB/s, {mem_config.dram_latency_ns:g} ns | "
               f"{mem_config.cache_kib} KiB SRAM/core | {mem_config.cache_line_bytes} B/line | "
               f"up to {mem_config.prefetch_lines} lines/fetch")
+        capacity = mem_config.rx_buffer_samples
+        print("Receive     " + (f"{capacity:,} samples/core ({4 * capacity:,} B)" if capacity else "unlimited"))
         print(f"SRAM        {mem_config.sram_cycles} core cycles | {mem_config.sram_bytes_per_cycle} B/cycle/port")
     else:
         print("Memory      Ideal")

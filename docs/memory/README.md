@@ -22,6 +22,7 @@ make -C booksim2/src -j4
 
 | Option | Default | Meaning per active core |
 |---|---:|---|
+| `--rx-buffer-samples` | 256 | Per-core sample slots, 4 bytes of payload each. Use 0 for unlimited buffering |
 | `--cache-kib` | 16 | SRAM capacity in KiB, with room for at least two lines |
 | `--cache-line-bytes` | 64 | Power of two, at least 16 bytes. A 64-byte line holds 16 complex samples |
 | `--prefetch-lines` | 4 | Maximum adjacent lines fetched together on a miss. Use 1 to disable read-ahead |
@@ -51,10 +52,37 @@ is a rounded modeling assumption. Calibrate both settings with board data.
    service, plus the first read and final write latency. Final outputs
    stream directly to the packet queue and the block's cache is released.
 
-The model assumes enough space to combine incoming writes. It does not
-simulate DRAM commands, bank conflicts, refresh, controller queue limits,
+The model does not simulate DRAM capacity, individual commands, bank
+conflicts, refresh, separate controller command queue limits,
 twiddle storage or SRAM bank conflicts. Cache capacity covers the in-place
 sample working set only. These are estimates for this scheduling policy.
+
+## Receive buffers and backpressure
+
+The default DDR3 receive buffer holds 256 samples per active core. That
+is 1 KiB of payload, excluding tags and control bits. This storage is separate
+from the FFT cache and BookSim's per-VC router buffers. Ideal memory skips
+the receiver model. To reproduce the earlier DDR3 baseline, pass
+`--memory ddr3 --rx-buffer-samples 0`.
+
+1. Before a [router launches a flit](../../booksim2/src/routers/iq_router.cpp#L2242)
+   to a compute endpoint, [reserve()](../../booksim2/src/fft_workload.cpp#L175)
+   reserves a slot. A sample in flight already occupies its slot.
+2. When full, the endpoint holds the flit in the router output queue.
+   The router receives no ejection credit for that flit until it is delivered.
+   As credits run out, upstream switches and ultimately injection can stall.
+   The gateway's host output path has no compute receive buffer.
+3. Local exchanges share the same slots and retry on a later tick if full.
+   They do not increment the network stall counter. A slot remains occupied
+   through DDR completion, including while its write is waiting for bus time.
+4. When full, the oldest incomplete four-sample group can issue a masked
+   16-byte write once the bus can accept it after command latency. This lets
+   buffers smaller than four samples make progress. The last fragment still
+   commits the group's final write. Each early flush costs one extra burst.
+
+The stall counter counts denied launches at the destination router. It
+does not measure the increase in host time. Stalls can overlap across
+routers, arithmetic and other transfers. See the [star comparison](../benchmarks/README.md#receive-buffer-comparison).
 
 ## Latency and throughput
 
@@ -83,7 +111,7 @@ latency once and takes 60 cycles.
 
 ## How contention changes completion
 
-[DDR transfers in BookSim](../../booksim2/src/fft_workload.cpp#L137)
+[DDR transfers in BookSim](../../booksim2/src/fft_workload.cpp#L140)
 use one `busFree` timestamp per core. Reads and writes share the bus.
 
 ```text
@@ -117,7 +145,12 @@ phase start cycles and per-core counters. The terminal shows averages.
 | `line_hits`, `line_misses`, `line_hit_pct` | Demand lookups across all stages. Hit percentage is 100 × hits / (hits + misses) |
 | `read_requests`, `writebacks` | Contiguous fetch requests and dirty line evictions |
 | `dram_read_bytes` | All fetched bytes, including read-ahead |
-| `dram_write_bytes` | Input stores in both phases plus dirty evictions |
+| `dram_write_bytes` | Input stores, extra masked bursts and dirty cache evictions |
+| `rx_peak_samples` | Maximum occupied slots, including reservations |
+| `rx_admitted_samples` | Admitted network and local samples across both phases |
+| `rx_blocked_cycles` | Cycles with a flit waiting to eject and no slot available |
+| `rx_partial_writes` | All bursts carrying fewer than four samples, including final fragments |
+| `rx_extra_writes` | Additional DDR bursts issued early to free space |
 | `dram_bus_pct` | 100 × (read bytes + write bytes) × cycles per byte / host cycles |
 | `sram_stall_cycles` | Port time and latency beyond arithmetic, in network cycles |
 | `dram_stall_cycles` | Block duration minus arithmetic and SRAM stalls, including contention during cache transfers |

@@ -2242,8 +2242,8 @@ void IQRouter::_OutputQueuing( )
 void IQRouter::_SendFlits( )
 {
   for ( int output = 0; output < _outputs; ++output ) {
-    // Keep the flit in the output FIFO while the serializer is busy.
-    if (!_output_buffer[output].empty() && _output_channels[output]->CanSend()) {
+    // Keep the flit in the output FIFO while the serializer or endpoint is busy.
+    if (!_output_buffer[output].empty() && _output_channels[output]->TryLaunch()) {
       Flit * const f = _output_buffer[output].front( );
       assert(f);
       _output_buffer[output].pop( );

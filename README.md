@@ -40,7 +40,10 @@ The default single-pass simulation starts a block when its inputs and compute co
 - `--gateway buffered` selects batch transfers. The default gateway streams samples in both directions.
 - `--pcie-efficiency` sets the fraction of PCIe capacity available for payload. The default is 0.85.
 
-The default run uses ideal memory. To simulate two consecutive FFTs on the
+The default run uses ideal memory. DDR3 mode includes a
+[finite receive buffer](docs/memory/README.md#receive-buffers-and-backpressure)
+per core. Use `--rx-buffer-samples 256` for 1 KiB of payload or
+`--rx-buffer-samples 0` for unlimited buffering. To simulate two consecutive FFTs on the
 eight-core star with private DDR3 and 16 KiB SRAM per core, run
 
 ```bash
