@@ -71,16 +71,19 @@ def topology():
     return links
 
 
-TOPOLOGIES = ("full", "striped", "ring", "mixed", "cube")
+MULTI_ROUTER = ("full", "striped", "ring", "mixed", "cube")
+TOPOLOGIES = MULTI_ROUTER + ("star",)
 
 
 def configure_fabric(design, mode):
     """Build a variant in the private run directory. Return round-robin core IDs."""
     if mode not in TOPOLOGIES:
         raise ValueError(f"Unknown topology: {mode}")
-    count = 8 if mode == "cube" else 4
-    group = 32 // count
-    order = list(range(32)) if mode == "striped" else [
+    star = mode == "star"
+    gateway = 8 if star else 32
+    count = {"star": 0, "cube": 8}.get(mode, 4)
+    group = gateway // max(count, 1)
+    order = list(range(gateway)) if star or mode == "striped" else [
         r * group + offset for offset in range(group) for r in range(count)]
     if mode == "full":
         return order
@@ -88,7 +91,12 @@ def configure_fabric(design, mode):
     chips = helpers.read_json(design["chiplets"])
     layout = placement()
     tiles = layout["chiplets"]
-    if mode == "cube":
+    if star:
+        tiles[:] = [tile("compute", (i // 4) * 40, i % 4 * 12) for i in range(8)]
+        tiles.append(tile("pcie_gateway", 20, 18))
+        chips["pcie_gateway"]["relay"] = True
+        del chips["inner_router"]
+    elif mode == "cube":
         # Two rows of four routers, with a local bank of four cores each.
         tiles[:] = [tile("compute", (i // 4 % 4) * 24 + (i % 2) * 10,
                          (i // 16) * 80 + (i // 2 % 2) * 10) for i in range(32)]
@@ -105,7 +113,7 @@ def configure_fabric(design, mode):
         ends = []
         for node in (a, b):
             ports = widths[node]
-            first = sum(ports) + (8 if node == 32 else 0)
+            first = sum(ports) + (8 if node == gateway else 0)
             if first + lanes > 16:
                 raise ValueError(f"GTY lane budget exceeded at node {node}")
             ends.append(dict(type="chiplet", outer_id=node, inner_id=len(ports),
@@ -115,7 +123,10 @@ def configure_fabric(design, mode):
                           gbps_per_direction=lanes * LANE_GBPS,
                           color="#3776a6" if lanes == 1 else "#bd501e"))
 
-    for core in range(32):
+    for core in range(gateway):
+        if star:
+            connect(core, gateway, 1)
+            continue
         router = core % count if mode == "striped" else core // group
         dual = mode == "cube" or (mode == "mixed" and core % 8 < 4)
         if dual:
@@ -130,8 +141,9 @@ def configure_fabric(design, mode):
 
     if mode in ("mixed", "cube"):
         chips["dual"] = chip("compute", [2])
-    chips["inner_router"] = chip("io", widths[33], relay=True)
-    chips["pcie_gateway"]["phys"] = chip("io", widths[32])["phys"]
+    if not star:
+        chips["inner_router"] = chip("io", widths[33], relay=True)
+    chips["pcie_gateway"]["phys"] = chip("io", widths[gateway])["phys"]
     routes = generate_routing(chips, layout, links, "splif")
     for key, value in dict(chiplets=chips, placement=layout, topology=links,
                            routing_table=routes).items():

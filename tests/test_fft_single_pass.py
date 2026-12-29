@@ -2,6 +2,7 @@
 import pytest
 
 import run_fft as fft
+from generate_kintex_topology import MULTI_ROUTER
 
 
 @pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(),
@@ -82,7 +83,7 @@ def test_rectangular_2048_point_schedule(tmp_path):
 
 @pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
 @pytest.mark.parametrize("n", [10, 11])
-@pytest.mark.parametrize("cores", [16, 32])
+@pytest.mark.parametrize("cores", [8, 16, 32])
 def test_consecutive_ffts_share_cores(tmp_path, n, cores):
     fft.setup(tmp_path)
     period = fft.pcie_parameters(0.85)[2]
@@ -90,7 +91,8 @@ def test_consecutive_ffts_share_cores(tmp_path, n, cores):
     delays = [fft.Core().block(size, 500)[2] for size in (width, height)]
     _, arrivals, injected, frames = fft.compact_run(
         tmp_path, delays[0], period, 8, 0, results=tmp_path / "results",
-        n=n, second_delay=delays[1], transforms=2, active_cores=cores)
+        n=n, second_delay=delays[1], transforms=2, active_cores=cores,
+        topology="star" if cores == 8 else "full")
     samples = width * height
     stride = 3 * samples - samples // cores
     assert len(arrivals) == stride * 2
@@ -152,7 +154,7 @@ def test_router_lanes(tmp_path, monkeypatch, mode, routers, edges, lanes):
 
 
 @pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
-@pytest.mark.parametrize("mode", fft.TOPOLOGIES)
+@pytest.mark.parametrize("mode", MULTI_ROUTER)
 def test_interleaved_two_transforms(tmp_path, mode):
     fft.setup(tmp_path)
     width, height = fft.fft_dimensions(13)
@@ -172,7 +174,7 @@ def test_interleaved_two_transforms(tmp_path, mode):
             assert finish >= max(arrivals[start:start + width]) + 30
 
 @pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
-@pytest.mark.parametrize("mode", fft.TOPOLOGIES)
+@pytest.mark.parametrize("mode", MULTI_ROUTER)
 def test_half_board_replay(tmp_path, monkeypatch, mode):
     import csv
     fft.setup(tmp_path)
@@ -216,3 +218,51 @@ def test_two_routers_only(tmp_path, monkeypatch, interleaved):
     else:
         expected = [i for i in range(16) for _ in range(32)] * 4
     assert [int(p["destination"]) for p in incoming] == expected
+
+
+def test_star_fabric(tmp_path, monkeypatch):
+    import helpers
+    fft.setup(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    design = helpers.read_json(fft.DESIGN)
+    assert fft.configure_fabric(design, "star") == list(range(8))
+    chips = helpers.read_json(design["chiplets"])
+    placement = helpers.read_json(design["placement"])
+    assert [c["name"] for c in placement["chiplets"]] == ["compute"] * 8 + ["pcie_gateway"]
+    assert not placement["interposer_routers"]
+    assert chips["pcie_gateway"]["relay"]
+    assert chips["pcie_gateway"]["host"]["lanes"] == list(range(8))
+    links = helpers.read_json(design["topology"])
+    assert len(links) == 8
+    for i, link in enumerate(links):
+        assert link["ep1"]["outer_id"] == i and link["ep1"]["gty_lanes"] == [0]
+        assert link["ep2"]["outer_id"] == 8 and link["ep2"]["gty_lanes"] == [8 + i]
+        assert link["gbps_per_direction"] == 16
+
+
+@pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
+@pytest.mark.parametrize("interleaved", [False, True])
+def test_star_replay(tmp_path, monkeypatch, interleaved):
+    import csv
+    fft.setup(tmp_path)
+    monkeypatch.setattr(fft, "ROOT", tmp_path)
+    (tmp_path / "fft-replay").mkdir()
+    _, arrivals, injected, _ = fft.compact_run(
+        tmp_path, 140, fft.pcie_parameters(0.85)[2], 8, 0, results=tmp_path / "results",
+        topology="star", interleaved=interleaved, animation=True)
+    assert len(arrivals) == 2944
+    with (tmp_path / "fft-replay/fft_packets.csv").open() as stream:
+        packets = sorted(csv.DictReader(stream), key=lambda row: int(row["packet"]))
+    paths = [[int(h.split("@")[0]) for h in p["router@cycle"].split(" -> ")] for p in packets]
+    expected = [[8, b % 8] for b in range(32) for _ in range(32)]
+    expected += [[u % 8, 8, q % 8] for u in range(32) for q in range(32) if u % 8 != q % 8]
+    expected += [[b % 8, 8] for b in range(32) for _ in range(32)]
+    assert paths == expected
+    order = [paths[i][-1] for i in sorted(range(1024), key=injected.__getitem__)]
+    assert order == (list(range(8)) * 128 if interleaved else [p[-1] for p in paths[:1024]])
+
+
+@pytest.mark.parametrize("layout,cores,routers", [("star", 32, None), ("star", 8, 2), ("full", 8, None)])
+def test_invalid_star_options(layout, cores, routers):
+    with pytest.raises(ValueError):
+        fft.resolve_cores(layout, cores, routers)

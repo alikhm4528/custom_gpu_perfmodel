@@ -24,14 +24,17 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
     secondDelay = spec.at("second_delay");
     const long long num = spec.at("period_num");
     const long long den = spec.at("period_den");
+    gateway = spec.value("gateway", 32);
+    if (gateway != 8 && gateway != 32)
+        throw std::runtime_error("Unknown FFT gateway");
     if (spec.contains("active_nodes"))
         physical = spec.at("active_nodes").get<std::vector<int>>();
     else
         for (int i = 0; i < gateway; ++i) physical.push_back(i);
     cores = physical.size();
-    bool used[gateway] = {};
-    if (cores != 16 && cores != 32)
-        throw std::runtime_error("Expected 16 or 32 active cores");
+    bool used[maxCores] = {};
+    if (cores != gateway && !(gateway == 32 && cores == 16))
+        throw std::runtime_error("Invalid active core count for FFT gateway");
     for (int node : physical) {
         if (node < 0 || node >= gateway || used[node])
             throw std::runtime_error("Invalid active core list");

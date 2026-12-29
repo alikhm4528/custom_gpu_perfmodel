@@ -24,7 +24,7 @@ class Replay : public cSimpleModule {
     vector<const Packet*> activePackets;
     size_t nextPacket = 0, delivered = 0;
     int cyclesPerFrame = 1;
-    int nodes = 37;
+    int nodes = 0, gateway = 32;
     array<Point,41> pos;
     array<cTextFigure*,41> counts{};
     vector<cOvalFigure*> dots;
@@ -86,7 +86,6 @@ class Replay : public cSimpleModule {
     }
 
     void layout() {
-        pos[32]={480,108};
         ifstream links("fabric.txt");
         bool legacy=!links;
         if(legacy) links.open("links.txt");
@@ -98,15 +97,21 @@ class Replay : public cSimpleModule {
             nodes=max(nodes,1+max(a,b));
             edges.emplace_back(a,b,lanes);
         }
-        if((nodes!=37 && nodes!=41) || edges.empty()) throw cRuntimeError("Invalid replay fabric");
-        int groups=nodes-33, perGroup=32/groups;
+        if((nodes!=9 && nodes!=37 && nodes!=41) || edges.empty()) throw cRuntimeError("Invalid replay fabric");
+        gateway = nodes==9 ? 8 : 32;
+        if(nodes==9){
+            pos[gateway]={480,350};
+            for(int i=0;i<8;i++)
+                pos[i]={i<4?145.0:815.0,155.0+130*(i%4)};
+        } else pos[gateway]={480,108};
+        int groups=nodes-gateway-1, perGroup=groups ? gateway/groups : 0;
         array<int,8> used{};
         for(int g=0;g<groups;g++){
             double y=groups==4?244+250*(g/2):179+124*(g/2);
             pos[33+g]={g%2?683.0:277.0,y};
         }
         for(auto [src,dst,width]:edges){
-            if(src<32){
+            if(groups && src<gateway){
                 int g=dst-33, k=used.at(g)++;
                 pos.at(src)={g%2?907.0:53.0,pos.at(dst).y+(k-(perGroup-1)*0.5)*29};
             }
@@ -114,21 +119,21 @@ class Replay : public cSimpleModule {
             f->setStart(pos.at(src));
             f->setEnd(pos.at(dst));
             f->setLineWidth(width==1?1.5:4);
-            f->setLineColor(src<32?"#506782":"#657d99");
+            f->setLineColor(src<gateway?"#506782":"#657d99");
             canvas->addFigure(f);
         }
         for(int i=0;i<nodes;i++){
             auto p=pos[i];
-            double w=i<32?66:132, h=i<32?24:50;
+            double w=i<gateway?66:132, h=i<gateway?24:50;
             auto box=new cRectangleFigure();
             box->setBounds({p.x-w/2,p.y-h/2,w,h});
             box->setCornerRadius(6);
             box->setFilled(true);
-            box->setFillColor(i<32?"#1a3249":"#263f60");
+            box->setFillColor(i<gateway?"#1a3249":"#263f60");
             box->setLineColor("#809bb9");
             canvas->addFigure(box);
-            string name=i<32?"":i==32?"Gateway ":"Router ";
-            label(p.x,p.y-(i<32?0:9),name+to_string(i),i<32?10:12);
+            string name=i<gateway?"":i==gateway?"Gateway ":"Router ";
+            label(p.x,p.y-(i<gateway?0:9),name+to_string(i),i<gateway?10:12);
             counts[i]=label(p.x,p.y+12,"",9,"#ffdc9a");
         }
         status=label(446,25,"",14);
@@ -176,7 +181,7 @@ class Replay : public cSimpleModule {
             // Aggregate coincident packets in routers to keep the labels readable.
             if(!transit){
                 if(waiting[node]>1) continue;
-                at.y-=node<32?10:23;
+                at.y-=node<gateway?10:23;
             }
             if(moving==int(dots.size())){
                 auto f=new cOvalFigure();
@@ -193,7 +198,7 @@ class Replay : public cSimpleModule {
             dot->setVisible(true);
         }
         for(size_t j=moving;j<dots.size();j++) dots[j]->setVisible(false);
-        for(int i=32;i<nodes;i++)
+        for(int i=gateway;i<nodes;i++)
             counts[i]->setText((to_string(waiting[i])+" at node").c_str());
         string summary="Cycle "+to_string(cycle)+" / "+to_string(last)+"     ·     Active "+to_string(activePackets.size())
             +"     ·     Delivered "+to_string(delivered)+" / "+to_string(packets.size());

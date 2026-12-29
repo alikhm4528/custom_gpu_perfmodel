@@ -1,6 +1,6 @@
 # Chiplet FFT Performance Model
 
-This project estimates host-to-host execution time for a distributed FFT across 32 compute chiplets. It combines a configurable FFT compute model with cycle-level BookSim network timing and a PCIe Gen3 ×8 transfer model.
+This project estimates host-to-host execution time for a distributed FFT across 8, 16 or 32 active compute chiplets. It combines a configurable FFT compute model with cycle-level BookSim network timing and a PCIe Gen3 ×8 transfer model.
 
 ## Build and run
 
@@ -15,7 +15,7 @@ make -C booksim2/src -j4
 
 `--n` sets the FFT length to 2ⁿ samples. For even exponents the phases use equal block sizes. For odd exponents `n = 2k - 1`, phase 1 computes 2ᵏ⁻¹ blocks of size 2ᵏ, and phase 2 computes 2ᵏ blocks of size 2ᵏ⁻¹. For example, `--n 19` uses 512 blocks of 1,024 points followed by 1,024 blocks of 512 points.
 
-The default single-pass simulation starts a block when its inputs and compute core are ready. Samples that stay on the same chiplet bypass the network. The topology models one PCIe gateway, four inner routers, and 16/32 Gb/s GTY links.
+The default single-pass simulation starts a block when its inputs and compute core are ready. Samples that stay on the same chiplet bypass the network. The default topology models one PCIe gateway, four inner routers, and 16/32 Gb/s GTY links.
 
 ## Configure a run
 
@@ -71,9 +71,11 @@ make -C booksim2/src -j4
 | `ring` | 4 | 8 × one lane | Two neighbors, two lanes each | 14 |
 | `mixed` | 4 | First four cores use two lanes each, remaining four use one each | Two ring neighbors, one lane each | 16 |
 | `cube` | 8 | 4 × two lanes | Three hypercube neighbors, two lanes each | 15 |
+| `star` | 0 | 8 × one lane directly on the gateway | Gateway routes all exchanges | 16 on gateway |
 
-The gateway reserves eight lanes for PCIe and divides its remaining eight equally
-among the inner routers. Each GTY lane carries 16 Gb/s per direction. The
+The gateway reserves eight lanes for PCIe. On `star`, the other eight lanes
+connect directly to cores 0–7. All other layouts divide them equally among
+the inner routers. Each GTY lane carries 16 Gb/s per direction. The
 placements illustrate connectivity and do not check PCB signal integrity.
 
 By default the gateway sends a whole phase-one block at a time. With
@@ -90,7 +92,8 @@ the selected links alongside the replay data.
 
 ## 2¹⁹-point FFT benchmark
 
-Each BookSim run streams **two 524,288-point FFTs** through 32 cores at
+Each BookSim run streams **two 524,288-point FFTs** through eight cores
+on `star` and 32 cores on the other layouts. Each core runs at
 **500 MHz with 8 parallel butterflies per core**. The network runs at 500 MHz
 (2 ns per cycle) with 8 virtual channels per input and 16 flits per channel.
 PCIe Gen3 ×8 uses 85% payload efficiency.
@@ -107,6 +110,8 @@ PCIe Gen3 ×8 uses 85% payload efficiency.
 | `mixed` | Interleaved | 1,073,340 | 988,496 | 2,061,836 | 4.124 | 485.0 |
 | `cube` | Block-first | 2,572,928 | 2,035,073 | 4,608,001 | 9.216 | 217.0 |
 | `cube` | Interleaved | 1,064,052 | 697,594 | 1,761,646 | 3.523 | 567.7 |
+| `star` | Block-first | 2,625,556 | 2,084,971 | 4,710,527 | 9.421 | 212.3 |
+| `star` | Interleaved | 1,219,285 | 1,089,619 | 2,308,904 | 4.618 | 433.1 |
 
 The completion gap measures the time between the last host output samples
 of FFT 1 and FFT 2. Total time covers both FFTs from the
@@ -186,7 +191,7 @@ estimate the risk of prediction error, not measured hardware speedups.
 | Packet format | Each 32-bit complex sample occupies one 128-bit flit. Sample data uses 25% of the transmitted bits. | Measure header and framing costs. Test how many samples for the same destination fit in a flit. | High |
 | Gateway and input distribution | PCIe releases samples as they arrive. The gateway can inject one flit per network cycle. Interleaving assumes the host supplies samples in the requested order. | Include host reordering time, finite gateway queues and backpressure into PCIe. | High |
 | Routers and contention | BookSim models virtual-channel allocation, switch allocation and traversal at one cycle each, plus contention and credit stalls. Input buffers are finite. Output queues have no configured limit. | Match FPGA output FIFO depths, arbitration and credit return timing. Check stalls under burst traffic. | High |
-| Local SRAM and exchange | Each FFT sends 507,904 samples between cores. The other 16,384 stay local. Local transfers consume no network bandwidth and incur no separate SRAM delay. | Model SRAM capacity, port limits and bank conflicts during simultaneous reads and writes. | High |
+| Local SRAM and exchange | With 32 cores, each FFT sends 507,904 samples between cores. The other 16,384 stay local. Local transfers consume no network bandwidth and incur no separate SRAM delay. | Model SRAM capacity, port limits and bank conflicts during simultaneous reads and writes. | High |
 | FFT phases 1 and 2 | A block waits for every input and a free core. Compute costs 8,960 and 4,032 cycles per block respectively. Results become available one sample per network cycle after compute. | Compare butterfly count, pipeline overlap and output rate against the implemented core. | Medium |
 | GTY links | A 128-bit flit takes 4 cycles at 16 Gb/s or 2 at 32 Gb/s. The first beat is included in the one-cycle base link delay. | Measure usable line rate, transceiver delay, lane alignment and clock crossings. | Medium |
 | PCIe input and output | Gen3 ×8 at 85% efficiency gives 6.698 GB/s per direction. One FFT needs 156,551 active cycles each way. Output can take longer while waiting for samples. | Measure sustained DMA throughput, setup time and host completion overhead in both directions. | Medium |
@@ -222,6 +227,22 @@ From the repository root, run **one** example below and press **Run** in Qtenv.
 The launcher builds the replay library automatically. Each example simulates
 a 1,024-point FFT and replaces the previous replay data. Close Qtenv before
 switching layouts. Omit `--interleaved` to watch block-first delivery.
+
+### Single-router star (`star`)
+
+![Gateway 8 with PCIe Gen3 ×8 and eight direct GTY links](topologies/star.png)
+
+Gateway 8 uses lanes 0–7 for PCIe and lane 8 + i for core i. Each direct
+link carries 16 Gb/s per direction. A remote exchange follows the path
+source → gateway → destination. Samples owned by the same core stay local.
+The simulator selects eight cores automatically. Rebuild BookSim once after
+updating. Run the benchmark or launch a short replay from the repository root.
+
+```bash
+make -C booksim2/src -j4
+.venv/bin/python run_fft.py --n 19 --ffts 2 --topology star --interleaved
+.venv/bin/python run_fft.py --n 10 --topology star --interleaved --animation && ./fft-replay/run.sh
+```
 
 ### Fully connected routers (`full`)
 

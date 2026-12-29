@@ -606,9 +606,11 @@ TrafficManager::TrafficManager( const Configuration &config, const vector<Networ
 		}
 
 		if (config.GetInt("fft_workload")) {
-			if (_nodes < 33 || rc_ignore_cycles || config.GetInt("sim_count") != 1)
-				Error("FFT needs 33 endpoints, absolute timing and one simulation");
+			if (rc_ignore_cycles || config.GetInt("sim_count") != 1)
+				Error("FFT needs absolute timing and one simulation");
 			fft.reset(new FftWorkload(input_file, ready_packets));
+			if (fft->gatewayId() >= _nodes)
+				Error("FFT gateway outside network");
 			rc_num_packets = fft->count();
 			_max_samples = 1;
 			_warmup_periods = 0;

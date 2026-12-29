@@ -1,4 +1,4 @@
-"""Simulate a power-of-two FFT on 32 Kintex-connected cores."""
+"""Simulate a power-of-two FFT on Kintex-connected cores."""
 import argparse
 from array import array
 from contextlib import chdir
@@ -136,13 +136,28 @@ def check_two_router_paths(routes):
                 node = routes["table"][node][target]
 
 
+def resolve_cores(topology, active_cores, active_routers):
+    if topology == "star":
+        if active_routers is not None or active_cores not in (None, 8):
+            raise ValueError("Star uses eight cores and no inner routers")
+        return 8
+    if active_cores == 8:
+        raise ValueError("Use --topology star for eight cores")
+    if active_routers == 2:
+        if topology != "full" or active_cores not in (None, 16):
+            raise ValueError("Two routers require full topology and 16 active cores")
+        return 16
+    return 32 if active_cores is None else active_cores
+
+
 def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", animation=False,
                 n=10, second_delay=None, transforms=1, buffered=False,
-                topology="full", interleaved=False, active_cores=32, active_routers=None):
+                topology="full", interleaved=False, active_cores=None, active_routers=None):
     """Export only the network and a small workload descriptor, then run once."""
     import booksim_wrapper as wrapper
     import helpers
 
+    active_cores = resolve_cores(topology, active_cores, active_routers)
     first_size, second_size = fft_dimensions(n)
     if second_delay is None:
         second_delay = delay
@@ -152,9 +167,8 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
         # The first round-robin slots distribute work evenly across routers.
         order = configure_fabric(design, topology)
         if active_routers == 2:
-            if topology != "full" or active_cores != 16:
-                raise ValueError("Two routers require full topology and 16 active cores")
             order = [node for node in order if node < 16]
+        gateway = 8 if topology == "star" else 32
         order = order[:active_cores]
         active_nodes = sorted(order)
         name = design["design_name"]
@@ -167,7 +181,7 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
         if active_routers == 2:
             check_two_router_paths(inputs["routing_table"])
         wrapper.export_booksim_config(inputs, name, 1.0)
-        spec = dict(first_size=first_size, second_size=second_size, first_delay=delay,
+        spec = dict(gateway=gateway, first_size=first_size, second_size=second_size, first_delay=delay,
                     second_delay=second_delay, period_num=period.numerator,
                     period_den=period.denominator, animation=animation,
                     transforms=transforms, buffered=buffered, active_nodes=active_nodes)
@@ -453,8 +467,8 @@ def report(run, outputs, arrivals, injected, delays, period, clock, streaming, a
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--active-cores", type=int, choices=(16, 32),
-                        help="Active compute cores (default 32, or 16 with two routers)")
+    parser.add_argument("--active-cores", type=int, choices=(8, 16, 32),
+                        help="Active compute cores (8 for star, 16 with two routers, otherwise 32)")
     parser.add_argument("--active-routers", type=int, choices=(2,),
                         help="Use only routers 33 and 34 of the full topology (default all)")
     parser.add_argument("--ffts", type=int, choices=(1, 2), default=1,
@@ -493,10 +507,10 @@ if __name__ == "__main__":
         n = 2 * (args.M.bit_length() - 1)
     if not 10 <= n <= 28 or args.vcs < 1:
         parser.error("Use an FFT exponent from 10 to 28 and a positive VC count")
-    if args.active_routers == 2 and (args.topology != "full" or args.active_cores == 32):
-        parser.error("Two routers require full topology and 16 active cores")
-    if args.active_cores is None:
-        args.active_cores = 16 if args.active_routers == 2 else 32
+    try:
+        args.active_cores = resolve_cores(args.topology, args.active_cores, args.active_routers)
+    except ValueError as error:
+        parser.error(str(error))
     if args.mode == "legacy" and (args.interleaved or args.topology != "full"):
         parser.error("Use compact mode for topology selection and interleaved ingress")
     if args.mode == "legacy" and args.active_cores != 32:
@@ -531,7 +545,9 @@ if __name__ == "__main__":
     print(f"Workload    {args.ffts} × {TOTAL:,} points (n={n}) | {args.mode} mode | "
           f"animation {'on' if args.animation else 'off'} | packet {args.packet}")
     print(f"Topology    {args.topology} | {'interleaved' if args.interleaved else 'block-first'} ingress")
-    if args.active_routers == 2:
+    if args.topology == "star":
+        print("Active      Gateway 8 | cores 0–7 | 8 direct 16 Gb/s links")
+    elif args.active_routers == 2:
         print("Active      Routers 33 and 34 | cores 0–15 | gateway 32")
     print(f"Network     {clock:g} MHz | {args.vcs} VCs/input | "
           f"{network['vc_buf_size']} flits/VC | {network['channel_width']} bits/flit")
