@@ -29,6 +29,7 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <numeric>
 #include <cstdlib>
 #include <ctime>
 
@@ -592,6 +593,7 @@ TrafficManager::TrafficManager( const Configuration &config, const vector<Networ
 
 	// TODO: Start: Additional code added by RapidChiplet developers
 	rc_mode = config.GetStr("mode");
+    report_link_activity = !config.GetStr("link_rates_file").empty();
 	rc_ignore_cycles = (config.GetInt("ignore_cycles") == 0 ? false : true);
 	rc_max_cycle = 0;
 	rc_num_packets = 0;
@@ -2406,6 +2408,17 @@ void TrafficManager::DisplayOverallStats( ostream & os ) const {
            << " (" << _total_sims << " samples)" << endl;
 
 		if (rc_mode == "trace") {
+            // Count actual directed link launches, including all transit hops.
+            // Exclude local injection/ejection channels and credit wires.
+            if (c == 0 && _net.size() == 1 && report_link_activity) {
+                for (auto channel : _net[0]->GetChannels()) {
+                    const auto &activity = channel->GetActivity();
+                    cout << "GTY_ACTIVITY " << channel->GetSource()->GetID() << " "
+                         << channel->GetSink()->GetID() << " "
+                         << accumulate(activity.begin(), activity.end(), 0LL) << " "
+                         << channel->GetSerializationCycles() << '\n';
+                }
+            }
 			cout << "Total cycles until trace completion = " << rc_trace_runtime << endl;
 		}
 

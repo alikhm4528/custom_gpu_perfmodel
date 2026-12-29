@@ -90,6 +90,7 @@ protected:
 
   //TODO: Start: Custom code
   string rc_mode;
+  bool report_link_activity;
   bool rc_ignore_cycles;
   long rc_max_cycle;
   long rc_num_packets;

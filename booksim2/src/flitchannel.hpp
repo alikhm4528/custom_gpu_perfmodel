@@ -74,6 +74,7 @@ public:
 
   // A directed channel accepts another flit once serialization completes.
   void SetSerializationCycles(int cycles) { _serializationCycles = cycles; }
+  int GetSerializationCycles() const { return _serializationCycles; }
   bool CanSend() const { return GetSimTime() >= _nextLaunch; }
 
   // Send flit 

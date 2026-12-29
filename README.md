@@ -30,6 +30,29 @@ The default single-pass simulation starts a block when its inputs and compute co
 
 See `run_fft.py --help` for the full option list. The runner prints host-to-host cycles and stage timings and writes CSV reports in `results/`. For a router-by-router animation, pass `--animation` and follow the [OMNeT++ replay guide](fft-replay/README.md).
 
+## Utilization and compute performance
+
+Rebuild with `make -C booksim2/src -j4` after updating BookSim. Each run prints
+a report and writes three files under `results/`. Two consecutive FFTs use
+the prefix `fft_pair_` instead of `fft_`. All percentages use the complete
+host-to-host interval, including startup and drain.
+
+| Output | Measurement |
+|---|---|
+| `fft_cores.csv` | Per-core block counts and busy cycles. Each block contributes finish minus start. Waiting and output streaming alone count as idle. The average includes enabled cores only. |
+| `fft_links.csv` | Each GTY direction uses BookSim's flit launch count times serialization cycles per flit. PCIe uses payload bytes divided by configured effective bandwidth for each direction. |
+| `fft_performance.json` | Run configuration, total modeled arithmetic operations, ideal and achieved GFLOP/s equivalent, and percent of peak. |
+
+The fixed-point model counts each real multiply or add/subtract as one
+FLOP-equivalent. By default a butterfly uses seven operations in seven core
+cycles. Ideal operations per second equal active cores × parallel butterflies
+× core frequency in Hz × operations per butterfly ÷ cycles per butterfly.
+Achieved operations per second equal total modeled operations across both
+phases and all transforms divided by elapsed seconds. These figures describe
+the configured workload. They do not measure floating-point hardware.
+With `--compute-cycles`, the ideal rate still uses the butterfly model, so
+an artificial delay can produce a rate above that reference.
+
 ## Tests
 
 ```bash

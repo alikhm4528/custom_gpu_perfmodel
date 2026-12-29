@@ -16,6 +16,7 @@ from pathlib import Path
 from statistics import mean
 
 from fft_core import Core
+from fft_utilization import report_utilization
 from generate_kintex_topology import TOPOLOGIES, configure_fabric
 from generate_fft_packets import generate_packets
 
@@ -205,6 +206,7 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
         raise RuntimeError("Incomplete FFT simulation")
     frames = [[[None] * second_size, [None] * first_size] for _ in range(transforms)]
     delays = (delay, second_delay)
+    counters = [[0, 0, 0] for _ in range(gateway)]
     with (run / "blocks.csv").open() as stream:
         rows = csv.reader(stream)
         next(rows)
@@ -219,6 +221,9 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
                     or finish - start != delays[phase - 1]):
                 raise RuntimeError("Invalid FFT block timing")
             outputs[phase - 1][block] = finish
+            counters[owner][phase - 1] += 1
+            counters[owner][2] += finish - start
+    (run / "core_activity.json").write_text(json.dumps(counters))
     if any(None in stage for frame in frames for stage in frame):
         raise RuntimeError("Incomplete block timings")
     print(f"Packet {selected} injected {injected[selected]} | arrived {arrivals[selected]}")
@@ -242,6 +247,11 @@ def run_booksim(run, config):
     match = re.search(r"Total cycles until trace completion = (\d+)", result.stdout)
     if not match or result.returncode not in (0, 255):
         raise RuntimeError(result.stdout[-1000:])
+    activity = [list(map(int, line.split()[1:])) for line in result.stdout.splitlines()
+                if line.startswith("GTY_ACTIVITY ")]
+    if not activity:
+        raise RuntimeError("Missing GTY counters. Rebuild with make -C booksim2/src -j4")
+    (run / "link_activity.json").write_text(json.dumps(activity))
     return int(match[1])
 
 
@@ -409,6 +419,7 @@ def consecutive_report(run, frames, arrivals, injected, delays, period, clock, s
     if gap:
         print(f"Rate from completion interval: {rate/gap:,.1f} FFT/s")
     print(f"Two-FFT elapsed: {elapsed} cycles, average throughput {2*rate/elapsed:,.1f} FFT/s")
+    return elapsed
 
 
 def stage_rows(outputs, arrivals, injected, delays, offset, base, host_input, host_output, active_cores=32):
@@ -462,6 +473,7 @@ def report(run, outputs, arrivals, injected, delays, period, clock, streaming, a
     (run / "timing.csv").replace(ROOT / "results" / filename)
     print_stages(rows)
     print(f"End to end: {finished / clock:.3f} us at {clock} MHz")
+    return finished
 
 
 
@@ -572,6 +584,12 @@ if __name__ == "__main__":
             cycles, trace, arrivals = simulate(run, delays[0], pacing, args.vcs)
             injected = export(run, trace, arrivals, args.packet, args.animation)
             outputs = stage_outputs(trace, arrivals, delays[0])
+            counters = [[0, 0, 0] for _ in range(32)]
+            for phase, blocks in enumerate(outputs):
+                for block in range(len(blocks)):
+                    counters[block % 32][phase] += 1
+                    counters[block % 32][2] += delays[phase]
+            (run / "core_activity.json").write_text(json.dumps(counters))
             last = max(arrivals.values())
         else:
             setup(run)
@@ -583,6 +601,9 @@ if __name__ == "__main__":
             last = max(arrivals)
         print(f"BookSim completion: {cycles} cycles | last arrival: {last}")
         if args.ffts == 2:
-            consecutive_report(run, outputs, arrivals, injected, delays, period, clock, streaming, args.active_cores)
+            elapsed = consecutive_report(run, outputs, arrivals, injected, delays, period, clock, streaming, args.active_cores)
         else:
-            report(run, outputs, arrivals, injected, delays, period, clock, streaming, args.active_cores)
+            elapsed = report(run, outputs, arrivals, injected, delays, period, clock, streaming, args.active_cores)
+        report_utilization(run, ROOT / "results", core, clock, period, elapsed, args.ffts,
+                           phase_costs, override=args.compute_cycles is not None,
+                           topology=args.topology, interleaved=args.interleaved)
