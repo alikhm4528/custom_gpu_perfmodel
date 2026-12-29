@@ -16,7 +16,10 @@ using ReadyPackets = std::map<int, std::priority_queue<PacketTime,
 // Two FFT passes with cyclic ownership and one flit per complex sample.
 // Packet IDs follow generate_fft_packets.py, omitting local transfers.
 class FftWorkload {
-    static constexpr int cores = 32;
+    static constexpr int gateway = 32;
+    // Schedule by logical core rank, route by physical chip ID.
+    int cores;
+    std::vector<int> physical;
     struct Block {
         int remaining;
         long ready;
@@ -25,8 +28,8 @@ class FftWorkload {
     int inputs, remotePerBlock, outputBase;
     int transforms, packetsPerFFT, blocksPerFFT;
     std::vector<Block> blocks;
-    int next[cores];
-    long freeAt[cores] = {};
+    int next[gateway];
+    long freeAt[gateway] = {};
     ReadyPackets &queues;
     std::ofstream packets, timings;
 

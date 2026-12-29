@@ -121,9 +121,24 @@ def fft_dimensions(n):
     return 1 << ((n + 1) // 2), 1 << (n // 2)
 
 
+def check_two_router_paths(routes):
+    """Keep board IDs fixed and reject any route through the disabled fabric."""
+    endpoints = set(range(16)) | {32}
+    enabled = {("chiplet", i) for i in endpoints | {33, 34}}
+    for src in endpoints:
+        for dst in endpoints:
+            node, target = ("chiplet", src), ("chiplet", dst)
+            seen = set()
+            while node != target:
+                if node not in enabled or node in seen:
+                    raise ValueError(f"Invalid two-router path from {src} to {dst}")
+                seen.add(node)
+                node = routes["table"][node][target]
+
+
 def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", animation=False,
                 n=10, second_delay=None, transforms=1, buffered=False,
-                topology="full", interleaved=False):
+                topology="full", interleaved=False, active_cores=32, active_routers=None):
     """Export only the network and a small workload descriptor, then run once."""
     import booksim_wrapper as wrapper
     import helpers
@@ -134,7 +149,14 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
     period = Fraction(period)
     with chdir(run):
         design = helpers.read_json(DESIGN)
+        # The first round-robin slots distribute work evenly across routers.
         order = configure_fabric(design, topology)
+        if active_routers == 2:
+            if topology != "full" or active_cores != 16:
+                raise ValueError("Two routers require full topology and 16 active cores")
+            order = [node for node in order if node < 16]
+        order = order[:active_cores]
+        active_nodes = sorted(order)
         name = design["design_name"]
         inputs = dict(design=design, validate=True, verbose=False)
         helpers.read_required_inputs(inputs, ["booksim_config"])
@@ -142,17 +164,19 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
         config.update(fft_workload=1, num_vcs=vcs, link_rates_file=design["topology"])
         ports = wrapper.export_booksim_topology(inputs, {}, name)
         wrapper.export_routing_table(inputs, {}, ports, name)
+        if active_routers == 2:
+            check_two_router_paths(inputs["routing_table"])
         wrapper.export_booksim_config(inputs, name, 1.0)
         spec = dict(first_size=first_size, second_size=second_size, first_delay=delay,
                     second_delay=second_delay, period_num=period.numerator,
                     period_den=period.denominator, animation=animation,
-                    transforms=transforms, buffered=buffered)
+                    transforms=transforms, buffered=buffered, active_nodes=active_nodes)
         if interleaved:
-            spec["ingress_order"] = order
+            spec["ingress_order"] = [active_nodes.index(node) for node in order]
         (SRC / "rc_traces" / f"{name}.json").write_text(json.dumps(spec))
     cycles = run_booksim(run, SRC / "rc_configs" / f"{name}.conf")
     samples = first_size * second_size
-    count = transforms * (3 * samples - samples // 32)
+    count = transforms * (3 * samples - samples // active_cores)
     arrivals = array("q", [-1]) * count
     injected = array("q", [-1]) * count
     with (run / "packets.csv").open() as stream:
@@ -177,7 +201,7 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
             outputs = frames[frame - 1]
             phase, block, owner, start, finish = map(int, row)
             if (phase not in (1, 2) or not 0 <= block < len(outputs[phase - 1])
-                    or outputs[phase - 1][block] is not None or owner != block % 32
+                    or outputs[phase - 1][block] is not None or owner != active_nodes[block % active_cores]
                     or finish - start != delays[phase - 1]):
                 raise RuntimeError("Invalid FFT block timing")
             outputs[phase - 1][block] = finish
@@ -314,7 +338,7 @@ def return_transfer(received, period, streaming):
     return min(received), ceil(free)
 
 
-def consecutive_report(run, frames, arrivals, injected, delays, period, clock, streaming):
+def consecutive_report(run, frames, arrivals, injected, delays, period, clock, streaming, active_cores=32):
     """Share a full-duplex PCIe interface across both independent transforms."""
     samples = len(frames[0][0]) * len(frames[0][1])
     stride = len(arrivals) // 2
@@ -350,7 +374,7 @@ def consecutive_report(run, frames, arrivals, injected, delays, period, clock, s
         for i, outputs in enumerate(frames):
             host_input = (ceil(i * samples * period), ceil((i + 1) * samples * period))
             rows = stage_rows(outputs, arrivals, injected, delays, offset, i * stride,
-                              host_input, (started[i], finished[i]))
+                              host_input, (started[i], finished[i]), active_cores)
             print(f"FFT {i + 1} overlapping elapsed spans in host cycles")
             print_stages(rows)
             writer.writerows((i + 1, *row) for row in rows)
@@ -373,9 +397,9 @@ def consecutive_report(run, frames, arrivals, injected, delays, period, clock, s
     print(f"Two-FFT elapsed: {elapsed} cycles, average throughput {2*rate/elapsed:,.1f} FFT/s")
 
 
-def stage_rows(outputs, arrivals, injected, delays, offset, base, host_input, host_output):
+def stage_rows(outputs, arrivals, injected, delays, offset, base, host_input, host_output, active_cores=32):
     total = len(outputs[0]) * len(outputs[1])
-    final = 2 * total - total // 32
+    final = 2 * total - total // active_cores
     first, second = outputs
     rows = []
 
@@ -406,14 +430,14 @@ def print_stages(rows):
         print(f"{name:22} {start:5} -> {end:5}   {elapsed:5} cycles")
 
 
-def report(run, outputs, arrivals, injected, delays, period, clock, streaming):
+def report(run, outputs, arrivals, injected, delays, period, clock, streaming, active_cores=32):
     total = len(outputs[0]) * len(outputs[1])
-    final = 2 * total - total // 32
+    final = 2 * total - total // active_cores
     transfer = ceil(total * period)
     offset = 0 if streaming else transfer
     received = [offset + arrivals[i] for i in range(final, final + total)]
     start, finished = return_transfer(received, period, streaming)
-    rows = stage_rows(outputs, arrivals, injected, delays, offset, 0, (0, transfer), (start, finished))
+    rows = stage_rows(outputs, arrivals, injected, delays, offset, 0, (0, transfer), (start, finished), active_cores)
     print(f"PCIe active time per direction: {transfer} cycles at full utilization")
     print("Overlapping elapsed spans in host cycles")
     with (run / "timing.csv").open("w", newline="") as stream:
@@ -429,6 +453,10 @@ def report(run, outputs, arrivals, injected, delays, period, clock, streaming):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--active-cores", type=int, choices=(16, 32),
+                        help="Active compute cores (default 32, or 16 with two routers)")
+    parser.add_argument("--active-routers", type=int, choices=(2,),
+                        help="Use only routers 33 and 34 of the full topology (default all)")
     parser.add_argument("--ffts", type=int, choices=(1, 2), default=1,
                         help="Number of back-to-back independent transforms in compact mode")
     parser.add_argument("--mode", choices=("compact", "legacy"), default="compact",
@@ -465,15 +493,21 @@ if __name__ == "__main__":
         n = 2 * (args.M.bit_length() - 1)
     if not 10 <= n <= 28 or args.vcs < 1:
         parser.error("Use an FFT exponent from 10 to 28 and a positive VC count")
+    if args.active_routers == 2 and (args.topology != "full" or args.active_cores == 32):
+        parser.error("Two routers require full topology and 16 active cores")
+    if args.active_cores is None:
+        args.active_cores = 16 if args.active_routers == 2 else 32
     if args.mode == "legacy" and (args.interleaved or args.topology != "full"):
         parser.error("Use compact mode for topology selection and interleaved ingress")
+    if args.mode == "legacy" and args.active_cores != 32:
+        parser.error("Use compact mode for 16 active cores")
     if args.mode == "legacy" and args.ffts > 1:
         parser.error("Use compact mode for consecutive FFTs")
     if args.mode == "legacy" and n % 2:
         parser.error("Use compact mode for unequal phase block lengths")
     SIZE, second_size = fft_dimensions(n)
     TOTAL = SIZE * second_size
-    FINAL = 2 * TOTAL - TOTAL // 32
+    FINAL = 2 * TOTAL - TOTAL // args.active_cores
     if not 0 <= args.packet < args.ffts * (FINAL + TOTAL):
         parser.error(f"Packet must be in 0..{args.ffts * (FINAL + TOTAL) - 1}")
     clock, lanes, period = pcie_parameters(args.pcie_efficiency)
@@ -497,10 +531,12 @@ if __name__ == "__main__":
     print(f"Workload    {args.ffts} × {TOTAL:,} points (n={n}) | {args.mode} mode | "
           f"animation {'on' if args.animation else 'off'} | packet {args.packet}")
     print(f"Topology    {args.topology} | {'interleaved' if args.interleaved else 'block-first'} ingress")
+    if args.active_routers == 2:
+        print("Active      Routers 33 and 34 | cores 0–15 | gateway 32")
     print(f"Network     {clock:g} MHz | {args.vcs} VCs/input | "
           f"{network['vc_buf_size']} flits/VC | {network['channel_width']} bits/flit")
     print(f"Gateway     {args.gateway} | PCIe Gen3 x{lanes} | {args.pcie_efficiency:.1%} efficiency")
-    print(f"Compute     32 cores at {core.mhz:g} MHz | {core.parallel} parallel butterflies/core")
+    print(f"Compute     {args.active_cores} cores at {core.mhz:g} MHz | {core.parallel} parallel butterflies/core")
     if args.compute_cycles is not None:
         print(f"Override    {args.compute_cycles} network cycles/block for both phases")
     elif core.butterfly_cycles is not None:
@@ -526,10 +562,11 @@ if __name__ == "__main__":
             cycles, arrivals, injected, outputs = compact_run(
                 run, delays[0], period, args.vcs, args.packet, animation=args.animation,
                 n=n, second_delay=delays[1], transforms=args.ffts, buffered=not streaming,
-                topology=args.topology, interleaved=args.interleaved)
+                topology=args.topology, interleaved=args.interleaved, active_cores=args.active_cores,
+                active_routers=args.active_routers)
             last = max(arrivals)
         print(f"BookSim completion: {cycles} cycles | last arrival: {last}")
         if args.ffts == 2:
-            consecutive_report(run, outputs, arrivals, injected, delays, period, clock, streaming)
+            consecutive_report(run, outputs, arrivals, injected, delays, period, clock, streaming, args.active_cores)
         else:
-            report(run, outputs, arrivals, injected, delays, period, clock, streaming)
+            report(run, outputs, arrivals, injected, delays, period, clock, streaming, args.active_cores)

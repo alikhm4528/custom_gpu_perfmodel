@@ -24,7 +24,20 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
     secondDelay = spec.at("second_delay");
     const long long num = spec.at("period_num");
     const long long den = spec.at("period_den");
-    auto validSize = [](int value) {
+    if (spec.contains("active_nodes"))
+        physical = spec.at("active_nodes").get<std::vector<int>>();
+    else
+        for (int i = 0; i < gateway; ++i) physical.push_back(i);
+    cores = physical.size();
+    bool used[gateway] = {};
+    if (cores != 16 && cores != 32)
+        throw std::runtime_error("Expected 16 or 32 active cores");
+    for (int node : physical) {
+        if (node < 0 || node >= gateway || used[node])
+            throw std::runtime_error("Invalid active core list");
+        used[node] = true;
+    }
+    auto validSize = [this](int value) {
         return value >= cores && value <= 16384 && !(value & (value - 1));
     };
     if (!validSize(firstSize) || !validSize(secondSize) || firstDelay < 0 || secondDelay < 0 ||
@@ -48,7 +61,7 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
     if (!order.empty()) {
         auto sorted = order;
         std::sort(sorted.begin(), sorted.end());
-        if (sorted.size() != cores)
+        if (sorted.size() != physical.size())
             throw std::runtime_error("Expected one ingress slot per core");
         for (int i = 0; i < cores; ++i)
             if (sorted[i] != i)
@@ -65,7 +78,7 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
             long release = static_cast<long>(time);
             if (!order.empty()) {
                 // Keep logical packet IDs and barriers fixed. Each group of
-                // 32 blocks streams one sample per core before the next row.
+                // active blocks streams one sample per core before the next row.
                 int row = sample / cores;
                 int block = row / firstSize * cores + order[sample % cores];
                 id = block * firstSize + row % firstSize;
@@ -74,12 +87,12 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
                 release = std::max(release, nextSlot);
                 nextSlot = release + 1;
             }
-            queues[cores].emplace(release, frame * packetsPerFFT + id);
+            queues[gateway].emplace(release, frame * packetsPerFFT + id);
         }
     }
 }
 
-// Each group of 32 target blocks has 31 network packets. Reinsert the
+// Each group skips one local transfer. Reinsert the
 // skipped local column to recover the absolute target block number.
 int FftWorkload::target(int id) const {
     const int owner = ((id - inputs) / remotePerBlock) % cores;
@@ -90,9 +103,9 @@ int FftWorkload::target(int id) const {
 
 int FftWorkload::destination(int id) const {
     id %= packetsPerFFT;
-    if (id < inputs) return (id / firstSize) % cores;
-    if (id < outputBase) return target(id) % cores;
-    return cores;
+    if (id < inputs) return physical[(id / firstSize) % cores];
+    if (id < outputBase) return physical[target(id) % cores];
+    return gateway;
 }
 
 void FftWorkload::receive(int block, long cycle) {
@@ -116,7 +129,7 @@ void FftWorkload::runReady(int owner) {
         const long finish = freeAt[owner] = start + (first ? firstDelay : secondDelay);
         const int block = first ? local : local - secondSize;
         if (transforms > 1) timings << frame + 1 << ',';
-        timings << (first ? 1 : 2) << ',' << block << ',' << owner << ','
+        timings << (first ? 1 : 2) << ',' << block << ',' << physical[owner] << ','
                 << start << ',' << finish << '\n';
         if (first) {
             int id = base + inputs + block * remotePerBlock;
@@ -124,11 +137,11 @@ void FftWorkload::runReady(int owner) {
                 if (q % cores == owner)
                     receive(frame * blocksPerFFT + secondSize + q, finish + q);
                 else
-                    queues[owner].emplace(finish + q, id++);
+                    queues[physical[owner]].emplace(finish + q, id++);
             }
         } else {
             for (int j = 0; j < secondSize; ++j)
-                queues[owner].emplace(finish + j, base + outputBase + block * secondSize + j);
+                queues[physical[owner]].emplace(finish + j, base + outputBase + block * secondSize + j);
         }
     }
 }

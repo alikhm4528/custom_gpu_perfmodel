@@ -82,37 +82,38 @@ def test_rectangular_2048_point_schedule(tmp_path):
 
 @pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
 @pytest.mark.parametrize("n", [10, 11])
-def test_consecutive_ffts_share_cores(tmp_path, n):
+@pytest.mark.parametrize("cores", [16, 32])
+def test_consecutive_ffts_share_cores(tmp_path, n, cores):
     fft.setup(tmp_path)
     period = fft.pcie_parameters(0.85)[2]
     width, height = fft.fft_dimensions(n)
     delays = [fft.Core().block(size, 500)[2] for size in (width, height)]
     _, arrivals, injected, frames = fft.compact_run(
         tmp_path, delays[0], period, 8, 0, results=tmp_path / "results",
-        n=n, second_delay=delays[1], transforms=2)
+        n=n, second_delay=delays[1], transforms=2, active_cores=cores)
     samples = width * height
-    stride = 3 * samples - samples // 32
+    stride = 3 * samples - samples // cores
     assert len(arrivals) == stride * 2
     assert injected[stride] < max(arrivals[stride-samples:stride])
-    free = [0] * 32
+    free = [0] * cores
     for index, (first, second) in enumerate(frames):
         base = index * stride
         ready = [0] * width
         pid = base + samples
         for block, finish in enumerate(first):
-            owner = block % 32
+            owner = block % cores
             start = base + block * width
             assert finish == max(free[owner], max(arrivals[start:start+width])) + delays[0]
             free[owner] = finish
             for target in range(width):
                 available = finish + target
-                if target % 32 != owner:
+                if target % cores != owner:
                     assert injected[pid] >= available
                     available = arrivals[pid]
                     pid += 1
                 ready[target] = max(ready[target], available)
         for block, finish in enumerate(second):
-            owner = block % 32
+            owner = block % cores
             assert finish == max(free[owner], ready[block]) + delays[1]
             free[owner] = finish
             for offset in range(height):
@@ -169,3 +170,49 @@ def test_interleaved_two_transforms(tmp_path, mode):
         for block, finish in enumerate(first):
             start = base + block * width
             assert finish >= max(arrivals[start:start + width]) + 30
+
+@pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
+@pytest.mark.parametrize("mode", fft.TOPOLOGIES)
+def test_half_board_replay(tmp_path, monkeypatch, mode):
+    import csv
+    fft.setup(tmp_path)
+    monkeypatch.setattr(fft, "ROOT", tmp_path)
+    (tmp_path / "fft-replay").mkdir()
+    _, arrivals, injected, _ = fft.compact_run(
+        tmp_path, 140, fft.pcie_parameters(0.85)[2], 8, 0, results=tmp_path / "results",
+        active_cores=16, topology=mode, interleaved=True, animation=True)
+    group = {"striped": 1, "cube": 4}.get(mode, 8)
+    order = [r * group + k for k in range(group) for r in range(32 // group)][:16]
+    active = sorted(order)
+    expected = [(32, active[b % 16]) for b in range(32) for _ in range(32)]
+    expected += [(src, dst) for src in active * 2 for dst in active * 2 if src != dst]
+    expected += [(active[b % 16], 32) for b in range(32) for _ in range(32)]
+    assert len(arrivals) == len(expected) == 3008
+    assert [expected[i][1] for i in sorted(range(1024), key=injected.__getitem__)] == order * 64
+    with (tmp_path / "fft-replay/fft_packets.csv").open() as stream:
+        packets = sorted(csv.DictReader(stream), key=lambda row: int(row["packet"]))
+    assert [(int(row["source"]), int(row["destination"])) for row in packets] == expected
+
+
+@pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
+@pytest.mark.parametrize("interleaved", [False, True])
+def test_two_routers_only(tmp_path, monkeypatch, interleaved):
+    import csv
+    fft.setup(tmp_path)
+    monkeypatch.setattr(fft, "ROOT", tmp_path)
+    (tmp_path / "fft-replay").mkdir()
+    _, arrivals, injected, _ = fft.compact_run(
+        tmp_path, 140, fft.pcie_parameters(0.85)[2], 8, 0, results=tmp_path / "results",
+        active_cores=16, active_routers=2, interleaved=interleaved, animation=True, transforms=2)
+    assert len(arrivals) == 6016
+    with (tmp_path / "fft-replay/fft_packets.csv").open() as stream:
+        packets = list(csv.DictReader(stream))
+    hops = {int(hop.split("@")[0]) for p in packets for hop in p["router@cycle"].split(" -> ")}
+    assert hops == set(range(16)) | {32, 33, 34}
+    incoming = sorted((p for p in packets if p["phase"] == "input"),
+                      key=lambda p: injected[int(p["packet"])])
+    if interleaved:
+        expected = [i + offset for i in range(8) for offset in (0, 8)] * 128
+    else:
+        expected = [i for i in range(16) for _ in range(32)] * 4
+    assert [int(p["destination"]) for p in incoming] == expected

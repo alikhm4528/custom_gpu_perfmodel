@@ -123,6 +123,92 @@ To reproduce a row, replace `full` with the topology name and omit
 .venv/bin/python run_fft.py --n 19 --ffts 2 --core-mhz 500 --parallel 8 --topology full --interleaved
 ```
 
+### Using 16 of the 32 cores
+
+Use `--active-cores 16` in compact mode to keep the same board and distribute
+blocks cyclically over half the cores. The default is 32. Each router uses its
+first half of attached cores. On `full`, these are 0–3, 8–11, 16–19 and 24–27.
+Gateway 32 and all links remain in place. Rebuild BookSim after updating.
+
+```bash
+make -C booksim2/src -j4
+.venv/bin/python run_fft.py --n 19 --ffts 2 --active-cores 16 --topology full --interleaved
+```
+
+Total host-to-host cycles for two FFTs with the benchmark settings above
+
+| Input order | 32 active cores | 16 active cores | Time increase |
+|---|---:|---:|---:|
+| Block-first | 4,241,150 | 4,272,850 | 0.75% |
+| Interleaved | 1,651,634 | 1,731,043 | 4.81% |
+
+Each active core handles 32 first-pass and 64 second-pass blocks per FFT
+with 16 cores, twice the work per core. Exchange traffic falls from 507,904
+to 491,520 packets per FFT. Input and output remain 524,288 packets each.
+
+### Using two fully populated inner routers
+
+On `full`, `--active-routers 2` selects all eight cores on each of routers
+33 and 34 (cores 0–15). Gateway 32 retains the original two-lane connection
+to each active router. Routers 35 and 36 stay visible in replay. The runner
+checks that no active path uses them. This models traffic only, without
+power gating or lane reassignment.
+
+```bash
+.venv/bin/python run_fft.py --n 19 --ffts 2 --active-routers 2 --interleaved
+```
+
+Both configurations use 16 active cores and the same two-FFT benchmark.
+
+| Input order | Four routers × four cores (cycles) | Two routers × eight cores (cycles) | Time increase |
+|---|---:|---:|---:|
+| Block-first | 4,272,850 | 4,352,477 | 1.86% |
+| Interleaved | 1,731,043 | 1,847,809 | 6.75% |
+
+With interleaving, two routers finish the first FFT sooner (1,064,733 vs
+1,084,119 cycles), but the completion gap increases from 646,924 to 783,076
+cycles. The second FFT's exchange spans 267,656 cycles with two routers
+compared with 126,929 cycles with four.
+
+## Latency, overhead and model accuracy
+
+**Start with packet packing and gateway buffering.** On `full`, changing only
+input order reduced simulated two-FFT time by 61.1%. The hardware must sustain
+that order for the predicted benefit to hold.
+
+The table uses the 2¹⁹-point benchmark above. **High** means an assumption
+could change the bottleneck or topology ranking. **Medium** means the model
+includes the main delay but needs hardware calibration. These priorities
+estimate the risk of prediction error, not measured hardware speedups.
+
+| System component | How the simulator estimates latency and overhead | What to verify or improve | Priority |
+|---|---|---|---|
+| Packet format | Each 32-bit complex sample occupies one 128-bit flit. Sample data uses 25% of the transmitted bits. | Measure header and framing costs. Test how many samples for the same destination fit in a flit. | High |
+| Gateway and input distribution | PCIe releases samples as they arrive. The gateway can inject one flit per network cycle. Interleaving assumes the host supplies samples in the requested order. | Include host reordering time, finite gateway queues and backpressure into PCIe. | High |
+| Routers and contention | BookSim models virtual-channel allocation, switch allocation and traversal at one cycle each, plus contention and credit stalls. Input buffers are finite. Output queues have no configured limit. | Match FPGA output FIFO depths, arbitration and credit return timing. Check stalls under burst traffic. | High |
+| Local SRAM and exchange | Each FFT sends 507,904 samples between cores. The other 16,384 stay local. Local transfers consume no network bandwidth and incur no separate SRAM delay. | Model SRAM capacity, port limits and bank conflicts during simultaneous reads and writes. | High |
+| FFT phases 1 and 2 | A block waits for every input and a free core. Compute costs 8,960 and 4,032 cycles per block respectively. Results become available one sample per network cycle after compute. | Compare butterfly count, pipeline overlap and output rate against the implemented core. | Medium |
+| GTY links | A 128-bit flit takes 4 cycles at 16 Gb/s or 2 at 32 Gb/s. The first beat is included in the one-cycle base link delay. | Measure usable line rate, transceiver delay, lane alignment and clock crossings. | Medium |
+| PCIe input and output | Gen3 ×8 at 85% efficiency gives 6.698 GB/s per direction. One FFT needs 156,551 active cycles each way. Output can take longer while waiting for samples. | Measure sustained DMA throughput, setup time and host completion overhead in both directions. | Medium |
+
+### Reading the timing report
+
+One network cycle is 2 ns. [The core model](fft_core.py) uses
+`log2(M) × ceil(M / parallel) × butterfly_cycles` core cycles per block by
+default, then rounds up after converting to the network clock.
+
+- [The timing report](run_fft.py) records each network stage from first injection
+  to last arrival. An FFT stage spans the first block start through the last
+  block finish, including idle gaps. **Stages overlap, so do not sum them.**
+- For two FFTs, use `results/fft_pair_timing.csv` for stage spans and
+  `results/fft_pair_blocks.csv` for individual compute times (`finish - start`).
+  In `results/fft_pair_packets.csv`, `arrived - injected` measures network
+  latency and excludes time queued before injection.
+- To estimate the impact of one overhead, change only that parameter and
+  compare host-to-host cycles. For example, `--compute-cycles 0` removes
+  block computation while preserving input barriers and output streaming.
+  The difference measures the effect on total time for that workload.
+
 ## Replay each topology in OMNeT++
 
 After [building BookSim](#build-and-run), set `OMNETPP_ROOT` to your OMNeT++ 6.1
