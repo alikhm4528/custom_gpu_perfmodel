@@ -7,28 +7,12 @@ import run_fft as fft
 from fft_memory import Memory
 
 
-def test_working_set_and_prefetch():
-    steps, hot = Memory(cache_kib=4).program(1024, 8960, 500, 500)
-    assert (steps, hot) == Memory(cache_kib=16).program(1024, 8960, 500, 500)
-    assert hot["read_requests"] == 16
-    assert hot["dram_read_bytes"] == hot["dram_write_bytes"] == 4096
-    assert hot["writebacks"] == 0
-    assert hot["line_hits"] + hot["line_misses"] == 64 * 10
-    assert sum(t for t in steps if t > 0) == 8960 + 40
-    _, single = Memory(prefetch_lines=1).program(1024, 8960, 500, 500)
-    assert single["read_requests"] == 64
-    assert single["dram_read_bytes"] == 4096
-    _, small = Memory(cache_kib=2).program(1024, 8960, 500, 500)
-    assert small["writebacks"] > 0
-    assert small["dram_read_bytes"] > hot["dram_read_bytes"]
-    assert small["dram_write_bytes"] == 4096 + 64 * small["writebacks"]
-
-
-def test_sram_and_ddr_clock_domains():
-    config = Memory(sram_bytes_per_cycle=4).build((32, 32), (70, 70), 500, 1000)
+def test_memory_config_has_no_access_plan():
+    config = Memory(sram_bytes_per_cycle=4).build(500, 1000)
     assert config["latency_cycles"] == 20
     assert config["cycles_per_byte"] * 64 == 10
-    assert config["stats"][0]["sram_stall_cycles"] == 5 * (2 + 16 - 14)
+    assert config["core_mhz"] == 1000
+    assert "plans" not in config and "stats" not in config
 
 
 @pytest.mark.parametrize("settings", [
@@ -41,21 +25,57 @@ def test_invalid_memory(settings):
         Memory(**settings)
 
 
-def simulate(tmp_path, settings, n=11, transforms=2):
+def simulate(tmp_path, settings, n=11, transforms=2, topology="star"):
     tmp_path.mkdir()
     fft.setup(tmp_path)
     sizes = fft.fft_dimensions(n)
     costs = [fft.Core().block(m, 500) for m in sizes]
     delays = [cost[2] for cost in costs]
-    program = settings.build(sizes, delays, 500, 500)
+    config = settings.build(500, 500)
     _, arrivals, issued, outputs = fft.compact_run(
         tmp_path, delays[0], fft.pcie_parameters(0.85)[2], 8, 0,
         results=tmp_path / "results", n=n, second_delay=delays[1],
-        transforms=transforms, topology="star", interleaved=True, memory=program)
+        transforms=transforms, topology=topology, interleaved=True, memory=config)
     return arrivals, issued, outputs
 
 
 booksim = pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
+
+
+@booksim
+def test_runtime_cache_prefetch_and_cold_blocks(tmp_path):
+    for fetch in (1, 4):
+        path = tmp_path / str(fetch)
+        simulate(path, Memory(prefetch_lines=fetch), n=11, transforms=1)
+        stats = json.loads((path / "receivers.json").read_text())
+        for row in stats:
+            # Four 64-point and eight 32-point blocks per core.
+            misses = 32 if fetch == 1 else 12
+            assert row["line_misses"] == row["read_requests"] == misses
+            assert row["line_hits"] == 4 * 4 * 6 + 8 * 2 * 5 - misses
+            assert row["dram_read_bytes"] == row["dram_write_bytes"] == 2048
+            assert row["writebacks"] == 0
+
+
+@booksim
+def test_runtime_dirty_evictions(tmp_path):
+    path = tmp_path / "small"
+    simulate(path, Memory(cache_kib=1, rx_buffer_samples=0), n=17, transforms=1)
+    for row in json.loads((path / "receivers.json").read_text()):
+        assert row["writebacks"] > 0
+        assert row["dram_read_bytes"] > 2 * 4 * 131072 // 8
+        assert row["dram_write_bytes"] == 2 * 4 * 131072 // 8 + 64 * row["writebacks"]
+        assert row["line_misses"] == row["read_requests"]
+
+
+@booksim
+def test_runtime_sram_clock_conversion(tmp_path):
+    fft.setup(tmp_path)
+    config = Memory(sram_bytes_per_cycle=4).build(500, 1000)
+    fft.compact_run(tmp_path, 70, fft.pcie_parameters(0.85)[2], 8, 0,
+                    results=tmp_path / "results", n=10, memory=config)
+    for row in json.loads((tmp_path / "receivers.json").read_text()):
+        assert row["sram_stall_cycles"] == 2 * 5 * (2 + 16 - 14)
 
 
 @booksim
@@ -154,3 +174,20 @@ def test_partial_groups_across_frames(tmp_path):
         assert row["rx_admitted_samples"] == 1024
         assert row["rx_extra_writes"] > 0
         assert row["dram_write_bytes"] == 4096 + 16 * row["rx_extra_writes"]
+
+
+@booksim
+def test_dual12_partial_groups(tmp_path):
+    path = tmp_path / "dual12"
+    arrivals, issued, _ = simulate(path, Memory(rx_buffer_samples=4), topology="dual12")
+    order = [i for pair in zip(range(12), range(12, 24)) for i in pair]
+    expected = order * 64 + list(range(8)) * 64
+    stride = len(arrivals) // 2
+    for base in (0, stride):
+        ids = sorted(range(base, base + 2048), key=issued.__getitem__)
+        assert [((pid - base) // 64) % 24 for pid in ids] == expected
+    rows = json.loads((path / "memory_stats.json").read_text())["cores"]
+    assert len(rows) == 24
+    for i, row in enumerate(rows):
+        assert row["rx_peak_samples"] <= 4
+        assert row["rx_admitted_samples"] == 2 * ((1 + (i < 8)) * 64 + (2 + (i < 16)) * 32)

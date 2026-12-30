@@ -109,7 +109,7 @@ DDR traffic and cache hit rates are per-core averages across both FFTs.
 | DDR3 + 2 KiB | 5,797,157 | 11.594 | 84.87% | 11 MiB | 37.59% |
 
 The larger block occupies 1,024 × 4 bytes = 4 KiB. For this workload,
-4 KiB and 16 KiB produce identical cache access plans. At 2 KiB the first
+4 KiB and 16 KiB produce identical cache hit and miss counts. At 2 KiB the first
 phase repeatedly spills intermediate data.
 
 DDR3 runs write `results/fft_memory.csv` or `results/fft_pair_memory.csv`
@@ -145,3 +145,11 @@ blocked launches overlap other work, adding only 168 cycles to the batch.
 At four slots, the batch takes 7.79% longer. These results depend on the
 [partial write policy](../memory/README.md#receive-buffers-and-backpressure)
 and the selected traffic pattern.
+
+## Two 12-core routers versus star
+
+With the same two interleaved 2¹⁹-point FFTs and 256 receive slots per core
+as above, [dual12](../topologies/README.md#two-routers-with-12-cores-each-dual12)
+finished in 1,858,951 cycles (3.717902 ms, 537.9 FFT/s). The eight-core star
+took 2,498,919 cycles (4.997838 ms, 400.2 FFT/s). The 25.6% reduction includes
+the increase from 8 to 24 compute cores and private DDR3 channels.

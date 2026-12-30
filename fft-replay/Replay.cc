@@ -97,8 +97,8 @@ class Replay : public cSimpleModule {
             nodes=max(nodes,1+max(a,b));
             edges.emplace_back(a,b,lanes);
         }
-        if((nodes!=9 && nodes!=37 && nodes!=41) || edges.empty()) throw cRuntimeError("Invalid replay fabric");
-        gateway = nodes==9 ? 8 : 32;
+        if((nodes!=9 && nodes!=27 && nodes!=37 && nodes!=41) || edges.empty()) throw cRuntimeError("Invalid replay fabric");
+        gateway = nodes==9 ? 8 : nodes==27 ? 24 : 32;
         if(nodes==9){
             pos[gateway]={480,350};
             for(int i=0;i<8;i++)
@@ -107,12 +107,12 @@ class Replay : public cSimpleModule {
         int groups=nodes-gateway-1, perGroup=groups ? gateway/groups : 0;
         array<int,8> used{};
         for(int g=0;g<groups;g++){
-            double y=groups==4?244+250*(g/2):179+124*(g/2);
-            pos[33+g]={g%2?683.0:277.0,y};
+            double y=groups==2?350:groups==4?244+250*(g/2):179+124*(g/2);
+            pos[gateway+1+g]={g%2?683.0:277.0,y};
         }
         for(auto [src,dst,width]:edges){
             if(groups && src<gateway){
-                int g=dst-33, k=used.at(g)++;
+                int g=dst-gateway-1, k=used.at(g)++;
                 pos.at(src)={g%2?907.0:53.0,pos.at(dst).y+(k-(perGroup-1)*0.5)*29};
             }
             auto f=new cLineFigure();

@@ -7,7 +7,7 @@ import csv
 import json
 import heapq
 from fractions import Fraction
-from math import ceil
+from math import ceil, isfinite
 import re
 import subprocess
 import sys
@@ -18,7 +18,7 @@ from statistics import mean
 from fft_core import Core
 from fft_memory import Memory, report_memory
 from fft_utilization import report_utilization
-from generate_kintex_topology import TOPOLOGIES, configure_fabric
+from generate_kintex_topology import LANE_GBPS, TOPOLOGIES, configure_fabric
 from generate_fft_packets import generate_packets
 
 ROOT = Path(__file__).resolve().parent
@@ -37,7 +37,7 @@ def setup(run):
     (run / SRC / "booksim").symlink_to(ROOT / SRC / "booksim")
 
 
-def prepare(run, vcs=None):
+def prepare(run, vcs=None, gty=None):
     setup(run)
     design_path = DESIGN
     if SIZE != 32:
@@ -70,6 +70,8 @@ def prepare(run, vcs=None):
         config, count = re.subn(r"(?m)^num_vcs *= *[0-9]+;", f"num_vcs = {vcs};", config)
         if count != 1:
             raise ValueError("Missing or duplicate num_vcs")
+    if gty:
+        config += "".join(f"{key} = {value};\n" for key, value in gty.items())
     (run / "watchlist").write_text("".join(f"{i}\n" for i in range(len(trace) + 1)))
     (run / "run.conf").write_text(config.replace(str(source), "timed.json") +
                                   "\nwatch_file = watchlist;\nwatch_out = events;\n")
@@ -138,7 +140,20 @@ def check_two_router_paths(routes):
                 node = routes["table"][node][target]
 
 
+def output_base(width, height, cores):
+    """Count ingress and remote exchanges, including uneven final groups."""
+    local = sum(len(range(i, width, cores)) * len(range(i, height, cores))
+                for i in range(cores))
+    return 2 * width * height - local
+
+
 def resolve_cores(topology, active_cores, active_routers):
+    if topology == "dual12":
+        if active_cores not in (None, 24) or active_routers not in (None, 2):
+            raise ValueError("dual12 uses 24 cores on two inner routers")
+        return 24
+    if active_cores == 24:
+        raise ValueError("Use --topology dual12 for 24 cores")
     if topology == "star":
         if active_routers is not None or active_cores not in (None, 8):
             raise ValueError("Star uses eight cores and no inner routers")
@@ -155,7 +170,7 @@ def resolve_cores(topology, active_cores, active_routers):
 def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", animation=False,
                 n=10, second_delay=None, transforms=1, buffered=False,
                 topology="full", interleaved=False, active_cores=None, active_routers=None,
-                memory=None):
+                memory=None, gty=None):
     """Export only the network and a small workload descriptor, then run once."""
     import booksim_wrapper as wrapper
     import helpers
@@ -169,9 +184,9 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
         design = helpers.read_json(DESIGN)
         # The first round-robin slots distribute work evenly across routers.
         order = configure_fabric(design, topology)
-        if active_routers == 2:
+        gateway = len(order)
+        if topology == "full" and active_routers == 2:
             order = [node for node in order if node < 16]
-        gateway = 8 if topology == "star" else 32
         order = order[:active_cores]
         active_nodes = sorted(order)
         name = design["design_name"]
@@ -179,9 +194,11 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
         helpers.read_required_inputs(inputs, ["booksim_config"])
         config = inputs["booksim_config"]
         config.update(fft_workload=1, num_vcs=vcs, link_rates_file=design["topology"])
+        if gty:
+            config.update(gty)
         ports = wrapper.export_booksim_topology(inputs, {}, name)
         wrapper.export_routing_table(inputs, {}, ports, name)
-        if active_routers == 2:
+        if topology == "full" and active_routers == 2:
             check_two_router_paths(inputs["routing_table"])
         wrapper.export_booksim_config(inputs, name, 1.0)
         spec = dict(gateway=gateway, first_size=first_size, second_size=second_size, first_delay=delay,
@@ -195,7 +212,7 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
         (SRC / "rc_traces" / f"{name}.json").write_text(json.dumps(spec))
     cycles = run_booksim(run, SRC / "rc_configs" / f"{name}.conf")
     samples = first_size * second_size
-    count = transforms * (3 * samples - samples // active_cores)
+    count = transforms * (samples + output_base(first_size, second_size, active_cores))
     arrivals = array("q", [-1]) * count
     injected = array("q", [-1]) * count
     with (run / "packets.csv").open() as stream:
@@ -212,7 +229,7 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
     delays = (delay, second_delay)
     counters = [[0, 0, 0] for _ in range(gateway)]
     starts = [[None, None] for _ in range(transforms)]
-    memory_rows = {i: dict(core=i, dram_stall_cycles=0) for i in active_nodes}
+    stalls = {i: 0 for i in active_nodes}
     with (run / "blocks.csv").open() as stream:
         rows = csv.reader(stream)
         next(rows)
@@ -232,14 +249,7 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
             arithmetic = delays[phase - 1]
             counters[owner][2] += arithmetic
             if memory:
-                stats = memory["stats"][phase - 1]
-                row = memory_rows[owner]
-                for key, value in stats.items():
-                    row[key] = row.get(key, 0) + value
-                wait = finish - start - arithmetic - stats["sram_stall_cycles"]
-                if wait < 0:
-                    raise RuntimeError("BookSim lacks memory timing. Rebuild with make -C booksim2/src -j4")
-                row["dram_stall_cycles"] += wait
+                stalls[owner] += finish - start - arithmetic
                 old = starts[frame - 1][phase - 1]
                 starts[frame - 1][phase - 1] = start if old is None else min(start, old)
     if memory:
@@ -250,13 +260,10 @@ def compact_run(run, delay, period, vcs, selected, results=ROOT / "results", ani
         if [r["core"] for r in receivers] != active_nodes:
             raise RuntimeError("Receive counters do not match active nodes")
         for receiver in receivers:
-            row = memory_rows[receiver["core"]]
-            row.update(receiver)
-            # The static plan includes one 16-byte burst per group. Each
-            # pressure flush adds a masked burst before that final write.
-            row["dram_write_bytes"] += 16 * row["rx_extra_writes"]
+            if receiver["sram_stall_cycles"] + receiver["dram_stall_cycles"] != stalls[receiver["core"]]:
+                raise RuntimeError("Memory counters disagree with block timings")
         record = dict(settings=memory["settings"], cycles_per_byte=memory["cycles_per_byte"],
-                      starts=starts, cores=list(memory_rows.values()))
+                      starts=starts, cores=receivers)
         (run / "memory_stats.json").write_text(json.dumps(record))
     (run / "core_activity.json").write_text(json.dumps(counters))
     if any(None in stage for frame in frames for stage in frame):
@@ -282,16 +289,20 @@ def run_booksim(run, config):
     match = re.search(r"Total cycles until trace completion = (\d+)", result.stdout)
     if not match or result.returncode not in (0, 255):
         raise RuntimeError(result.stdout[-1000:])
-    activity = [list(map(int, line.split()[1:])) for line in result.stdout.splitlines()
-                if line.startswith("GTY_ACTIVITY ")]
+    activity = []
+    for line in result.stdout.splitlines():
+        if line.startswith("GTY_ACTIVITY "):
+            _, src, dst, count, interval = line.split()
+            cycles = float(interval)
+            activity.append([int(src), int(dst), int(count), int(cycles) if cycles.is_integer() else cycles])
     if not activity:
         raise RuntimeError("Missing GTY counters. Rebuild with make -C booksim2/src -j4")
     (run / "link_activity.json").write_text(json.dumps(activity))
     return int(match[1])
 
 
-def simulate(run, delay, period=0, vcs=None):
-    trace = prepare(run, vcs)
+def simulate(run, delay, period=0, vcs=None, gty=None):
+    trace = prepare(run, vcs, gty)
     if any(p["cycle"] for p in trace[:TOTAL]):
         raise ValueError("Use the unpaced input trace so PCIe timing is applied only once")
     # Release each sample on the first clock edge after all four bytes arrive.
@@ -439,7 +450,7 @@ def consecutive_report(run, frames, arrivals, injected, delays, period, clock, s
             host_input = (ceil(i * samples * period), ceil((i + 1) * samples * period))
             rows = stage_rows(outputs, arrivals, injected, delays, offset, i * stride,
                               host_input, (started[i], finished[i]), active_cores, phase_starts(run, i))
-            print(f"FFT {i + 1} overlapping elapsed spans in host cycles")
+            print(f"FFT {i + 1}")
             print_stages(rows)
             writer.writerows((i + 1, *row) for row in rows)
     (run / "stages.csv").replace(ROOT / "results/fft_pair_timing.csv")
@@ -464,7 +475,7 @@ def consecutive_report(run, frames, arrivals, injected, delays, period, clock, s
 
 def stage_rows(outputs, arrivals, injected, delays, offset, base, host_input, host_output, active_cores=32, starts=None):
     total = len(outputs[0]) * len(outputs[1])
-    final = 2 * total - total // active_cores
+    final = output_base(len(outputs[0]), len(outputs[1]), active_cores)
     first, second = outputs
     rows = []
 
@@ -492,13 +503,16 @@ def stage_rows(outputs, arrivals, injected, delays, offset, base, host_input, ho
 
 
 def print_stages(rows):
+    total = rows[-1][3]  # Host-to-host latency of this FFT, including PCIe.
+    width = max(5, len(str(rows[-1][2])))
+    print("Phase spans as % of host-to-host latency (phases overlap, so percentages can sum above 100%)")
     for name, start, end, elapsed in rows:
-        print(f"{name:22} {start:5} -> {end:5}   {elapsed:5} cycles")
+        print(f"{name:22} {start:{width}} -> {end:{width}}   {elapsed:{width}} cycles  {elapsed / total:7.2%}")
 
 
 def report(run, outputs, arrivals, injected, delays, period, clock, streaming, active_cores=32):
     total = len(outputs[0]) * len(outputs[1])
-    final = 2 * total - total // active_cores
+    final = output_base(len(outputs[0]), len(outputs[1]), active_cores)
     transfer = ceil(total * period)
     offset = 0 if streaming else transfer
     received = [offset + arrivals[i] for i in range(final, final + total)]
@@ -506,7 +520,6 @@ def report(run, outputs, arrivals, injected, delays, period, clock, streaming, a
     rows = stage_rows(outputs, arrivals, injected, delays, offset, 0, (0, transfer), (start, finished), active_cores,
                       phase_starts(run, 0))
     print(f"PCIe active time per direction: {transfer} cycles at full utilization")
-    print("Overlapping elapsed spans in host cycles")
     with (run / "timing.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["stage", "start", "end", "elapsed_cycles"])
@@ -521,8 +534,8 @@ def report(run, outputs, arrivals, injected, delays, period, clock, streaming, a
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--active-cores", type=int, choices=(8, 16, 32),
-                        help="Active compute cores (8 for star, 16 with two routers, otherwise 32)")
+    parser.add_argument("--active-cores", type=int, choices=(8, 16, 24, 32),
+                        help="Active compute cores (8 for star, 24 for dual12, 16 or 32 otherwise)")
     parser.add_argument("--active-routers", type=int, choices=(2,),
                         help="Use only routers 33 and 34 of the full topology (default all)")
     parser.add_argument("--ffts", type=int, choices=(1, 2), default=1,
@@ -539,6 +552,10 @@ if __name__ == "__main__":
     size_options = parser.add_mutually_exclusive_group()
     size_options.add_argument("--n", type=int, help="FFT size exponent (2^n samples, default 10)")
     size_options.add_argument("--M", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--gty-lane-gbps", "--gty-gbps", type=float, default=float(LANE_GBPS),
+                        help="GTY throughput per lane per direction in Gb/s (default 16)")
+    parser.add_argument("--gty-latency-cycles", type=int, default=25,
+                        help="One-way GTY base delay including both PHYs in network cycles (default 25)")
     parser.add_argument("--vcs", type=int, default=8)
     parser.add_argument("--core-mhz", type=float, default=500)
     parser.add_argument("--parallel", type=int, default=Core.parallel, help="Concurrent butterflies per core")
@@ -564,6 +581,11 @@ if __name__ == "__main__":
     mem.add_argument("--dram-latency-ns", type=float, help="First data latency in ns (40)")
     mem.add_argument("--dram-bandwidth", dest="dram_gbytes_per_sec", type=float, help="DDR bandwidth in decimal GB/s per chip (3.2)")
     args = parser.parse_args()
+    if not isfinite(args.gty_lane_gbps) or args.gty_lane_gbps <= 0:
+        parser.error("--gty-lane-gbps must be finite and positive")
+    if not 1 <= args.gty_latency_cycles < 2**31:
+        parser.error("--gty-latency-cycles must be a positive 32-bit integer")
+    gty = dict(gty_lane_gbps=args.gty_lane_gbps, gty_latency_cycles=args.gty_latency_cycles)
     settings = {k: v for k, v in vars(args).items()
                 if k in Memory.__dataclass_fields__ and v is not None}
     if args.memory == "ideal" and settings:
@@ -600,7 +622,7 @@ if __name__ == "__main__":
         parser.error("Use compact mode for unequal phase block lengths")
     SIZE, second_size = fft_dimensions(n)
     TOTAL = SIZE * second_size
-    FINAL = 2 * TOTAL - TOTAL // args.active_cores
+    FINAL = output_base(SIZE, second_size, args.active_cores)
     if not 0 <= args.packet < args.ffts * (FINAL + TOTAL):
         parser.error(f"Packet must be in 0..{args.ffts * (FINAL + TOTAL) - 1}")
     clock, lanes, period = pcie_parameters(args.pcie_efficiency)
@@ -620,17 +642,21 @@ if __name__ == "__main__":
 
     design = json.loads((ROOT / DESIGN).read_text())
     network = json.loads((ROOT / design["booksim_config"]).read_text())
-    memory = mem_config.build((SIZE, second_size), delays, clock, core.mhz) if mem_config else None
+    memory = mem_config.build(clock, core.mhz) if mem_config else None
     print("FFT simulation configuration")
     print(f"Workload    {args.ffts} × {TOTAL:,} points (n={n}) | {args.mode} mode | "
           f"animation {'on' if args.animation else 'off'} | packet {args.packet}")
     print(f"Topology    {args.topology} | {'interleaved' if args.interleaved else 'block-first'} ingress")
     if args.topology == "star":
-        print("Active      Gateway 8 | cores 0–7 | 8 direct 16 Gb/s links")
+        print("Active      Gateway 8 | cores 0–7 | 8 direct single-lane links")
+    elif args.topology == "dual12":
+        print("Active      Gateway 24 | routers 25 and 26 | 12 cores each")
     elif args.active_routers == 2:
         print("Active      Routers 33 and 34 | cores 0–15 | gateway 32")
     print(f"Network     {clock:g} MHz | {args.vcs} VCs/input | "
           f"{network['vc_buf_size']} flits/VC | {network['channel_width']} bits/flit")
+    print(f"GTY         {args.gty_lane_gbps:g} Gb/s per lane per direction | "
+          f"{args.gty_latency_cycles} base cycles/hop ({1000 * args.gty_latency_cycles / clock:g} ns)")
     print(f"Gateway     {args.gateway} | PCIe Gen3 x{lanes} | {args.pcie_efficiency:.1%} efficiency")
     print(f"Compute     {args.active_cores} cores at {core.mhz:g} MHz | {core.parallel} parallel butterflies/core")
     if mem_config:
@@ -658,7 +684,7 @@ if __name__ == "__main__":
         streaming = args.gateway == "streaming"
         pacing = period if streaming else 0
         if args.mode == "legacy":
-            cycles, trace, arrivals = simulate(run, delays[0], pacing, args.vcs)
+            cycles, trace, arrivals = simulate(run, delays[0], pacing, args.vcs, gty=gty)
             injected = export(run, trace, arrivals, args.packet, args.animation)
             outputs = stage_outputs(trace, arrivals, delays[0])
             counters = [[0, 0, 0] for _ in range(32)]
@@ -674,7 +700,7 @@ if __name__ == "__main__":
                 run, delays[0], period, args.vcs, args.packet, animation=args.animation,
                 n=n, second_delay=delays[1], transforms=args.ffts, buffered=not streaming,
                 topology=args.topology, interleaved=args.interleaved, active_cores=args.active_cores,
-                active_routers=args.active_routers, memory=memory)
+                active_routers=args.active_routers, memory=memory, gty=gty)
             last = max(arrivals)
         print(f"BookSim completion: {cycles} cycles | last arrival: {last}")
         if args.ffts == 2:
@@ -683,6 +709,6 @@ if __name__ == "__main__":
             elapsed = report(run, outputs, arrivals, injected, delays, period, clock, streaming, args.active_cores)
         report_utilization(run, ROOT / "results", core, clock, period, elapsed, args.ffts,
                            phase_costs, override=args.compute_cycles is not None,
-                           topology=args.topology, interleaved=args.interleaved)
+                           topology=args.topology, interleaved=args.interleaved, gty=gty)
         if memory:
             report_memory(run, ROOT / "results", elapsed, args.ffts)

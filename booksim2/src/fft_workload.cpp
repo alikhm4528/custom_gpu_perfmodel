@@ -27,7 +27,7 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
     const long long num = spec.at("period_num");
     const long long den = spec.at("period_den");
     gateway = spec.value("gateway", 32);
-    if (gateway != 8 && gateway != 32)
+    if (gateway != 8 && gateway != 24 && gateway != 32)
         throw std::runtime_error("Unknown FFT gateway");
     if (spec.contains("active_nodes"))
         physical = spec.at("active_nodes").get<std::vector<int>>();
@@ -49,8 +49,11 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
         num < 0 || den <= 0 || !packets || !timings)
         throw std::runtime_error("Invalid FFT workload or output path");
     inputs = firstSize * secondSize;
-    remotePerBlock = firstSize - firstSize / cores;
-    outputBase = inputs + secondSize * remotePerBlock;
+    // Each source skips its own phase-two blocks, including partial groups.
+    exchangeOffsets.push_back(inputs);
+    for (int b = 0; b < secondSize; ++b)
+        exchangeOffsets.push_back(exchangeOffsets.back() + firstSize - owned(firstSize, b % cores));
+    outputBase = exchangeOffsets.back();
     packetsPerFFT = outputBase + inputs;
     blocksPerFFT = firstSize + secondSize;
     if (spec.contains("memory")) {
@@ -59,12 +62,13 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
         cyclesPerByte = settings.at("cycles_per_byte");
         if (!(latency >= 0 && cyclesPerByte > 0))
             throw std::runtime_error("Invalid DDR timing");
-        for (int phase = 0; phase < 2; ++phase) {
-            plan[phase] = settings.at("plans").at(phase).get<std::vector<int>>();
-            if (plan[phase].empty())
-                throw std::runtime_error("Empty FFT cache plan");
-        }
-        rxCapacity = settings.at("settings").value("rx_buffer_samples", 0);
+        const auto &cfg = settings.at("settings");
+        cacheConfig = {cfg.at("cache_kib"), cfg.at("cache_line_bytes"),
+                       cfg.at("prefetch_lines"), cfg.at("sram_cycles"),
+                       cfg.at("sram_bytes_per_cycle"), settings.at("network_mhz"),
+                       settings.at("core_mhz")};
+        cacheConfig.validate();
+        rxCapacity = cfg.value("rx_buffer_samples", 0);
         if (rxCapacity < 0) throw std::runtime_error("Invalid receive buffer capacity");
         memory.resize(cores);
         // Four adjacent 4-byte samples form one x16 DDR3 BL8 store.
@@ -89,6 +93,10 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
             if (sorted[i] != i)
                 throw std::runtime_error("Invalid ingress permutation");
     }
+    std::vector<int> tailOrder;
+    for (int rank : order)
+        if (rank < secondSize % cores) tailOrder.push_back(rank);
+    const int tailStart = secondSize - secondSize % cores;
     long nextSlot = 0;
     const bool buffered = spec.value("buffered", false);
     for (int frame = 0; frame < transforms; ++frame) {
@@ -101,8 +109,12 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
             if (!order.empty()) {
                 // Keep logical packet IDs and barriers fixed. Each group of
                 // active blocks streams one sample per core before the next row.
-                int row = sample / cores;
-                int block = row / firstSize * cores + order[sample % cores];
+                const bool tail = sample >= tailStart * firstSize;
+                const auto &ranks = tail ? tailOrder : order;
+                const int offset = tail ? sample - tailStart * firstSize : sample;
+                const int row = offset / ranks.size();
+                const int block = (tail ? tailStart : row / firstSize * cores)
+                                  + ranks[offset % ranks.size()];
                 id = block * firstSize + row % firstSize;
                 // One gateway injection per tick. Equal PCIe timestamps
                 // would otherwise be sorted by packet ID, losing host order.
@@ -114,11 +126,25 @@ FftWorkload::FftWorkload(std::istream &description, ReadyPackets &ready)
     }
 }
 
-// Each group skips one local transfer. Reinsert the
-// skipped local column to recover the absolute target block number.
+int FftWorkload::owned(int count, int owner) const {
+    return count / cores + (owner < count % cores);
+}
+
+// Cyclic assignment restarts at core zero in each phase and frame.
+int FftWorkload::ownerOf(int index) const {
+    const int local = index % blocksPerFFT;
+    return (local < secondSize ? local : local - secondSize) % cores;
+}
+
+int FftWorkload::sourceBlock(int id) const {
+    return std::upper_bound(exchangeOffsets.begin(), exchangeOffsets.end(), id)
+           - exchangeOffsets.begin() - 1;
+}
+
 int FftWorkload::target(int id) const {
-    const int owner = ((id - inputs) / remotePerBlock) % cores;
-    const int offset = (id - inputs) % remotePerBlock;
+    const int source = sourceBlock(id);
+    const int owner = source % cores;
+    const int offset = id - exchangeOffsets[source];
     const int column = offset % (cores - 1);
     return offset / (cores - 1) * cores + column + (column >= owner);
 }
@@ -165,6 +191,7 @@ void FftWorkload::Receiver::release(long cycle) {
 long FftWorkload::flush(int owner, Receiver::Groups::iterator group, long cycle) {
     auto &rx = memory[owner].rx;
     const long done = transfer(owner, cycle, 16);
+    memory[owner].cache.stats.writeBytes += 16;
     rx.completions.emplace(done, group->second);
     if (group->second < 4) ++rx.partialWrites;
     rx.pending.erase(group->first);
@@ -198,9 +225,15 @@ void FftWorkload::reportReceivers(long cycle) {
         auto &rx = memory[owner].rx;
         rx.release(cycle);
         if (rx.used || !rx.groups.empty() || !rx.completions.empty() ||
-            rx.admitted != 2L * inputs * transforms / cores)
+            rx.admitted != long(transforms) * (owned(secondSize, owner) * firstSize
+                                               + owned(firstSize, owner) * secondSize))
             throw std::runtime_error("Incomplete FFT receive buffer drain");
-        rows.push_back({{"core", physical[owner]}, {"rx_peak_samples", rx.peak},
+        const auto &stats = memory[owner].cache.stats;
+        rows.push_back({{"core", physical[owner]}, {"line_hits", stats.hits},
+                        {"line_misses", stats.misses}, {"read_requests", stats.reads},
+                        {"writebacks", stats.writebacks}, {"dram_read_bytes", stats.readBytes},
+                        {"dram_write_bytes", stats.writeBytes}, {"sram_stall_cycles", stats.sramStalls},
+                        {"dram_stall_cycles", stats.dramStalls}, {"rx_peak_samples", rx.peak},
                         {"rx_blocked_cycles", rx.blocked}, {"rx_admitted_samples", rx.admitted},
                         {"rx_partial_writes", rx.partialWrites}, {"rx_extra_writes", rx.extraWrites}});
     }
@@ -215,7 +248,7 @@ void FftWorkload::store(int index, int sample, long cycle) {
     const int offset = block < secondSize ? block * firstSize
                        : inputs + (block - secondSize) * secondSize;
     const int key = (base + offset + sample) / 4;
-    auto &rx = memory[index % cores].rx;
+    auto &rx = memory[ownerOf(index)].rx;
     auto inserted = rx.pending.emplace(key, rx.groups.end());
     if (inserted.second)
         inserted.first->second = rx.groups.emplace(rx.groups.end(), key, 0);
@@ -224,9 +257,9 @@ void FftWorkload::store(int index, int sample, long cycle) {
     // Always commit the last fragment. Earlier masked writes to this
     // address finish first because all stores use the same ordered bus.
     if (++received.at(key) == 4)
-        cycle = flush(index % cores, group, cycle);
+        cycle = flush(ownerOf(index), group, cycle);
     receive(index, cycle);
-    if (!blocks[index].remaining) runReady(index % cores);
+    if (!blocks[index].remaining) runReady(ownerOf(index));
 }
 
 void FftWorkload::advance(long cycle) {
@@ -234,18 +267,22 @@ void FftWorkload::advance(long cycle) {
         auto [when, index, sample] = events.top();
         events.pop();
         if (sample < 0) resume(index, when);
-        else if (reserve(index % cores, when, false)) store(index, sample, when);
+        else if (reserve(ownerOf(index), when, false)) store(index, sample, when);
         else events.emplace(when + 1, index, sample);
     }
 }
 
 void FftWorkload::resume(int index, long cycle) {
-    const int owner = index % cores;
+    const int owner = ownerOf(index);
     auto &state = memory[owner];
-    const auto &steps = plan[index % blocksPerFFT >= secondSize];
-    if (state.step < steps.size()) {
-        const int op = steps[state.step++];
-        const long done = op < 0 ? transfer(owner, cycle, -op) : cycle + op;
+    const auto op = state.cache.next();
+    if (op.kind == FftCache::Kind::Local) {
+        events.emplace(cycle + op.amount, index, -1);
+        return;
+    }
+    if (op.kind != FftCache::Kind::Done) {
+        const long done = transfer(owner, cycle, op.amount);
+        state.cache.stats.dramStalls += done - cycle;
         events.emplace(done, index, -1);
         return;
     }
@@ -259,13 +296,17 @@ void FftWorkload::runReady(int owner) {
     if (!memory.empty() && memory[owner].running) return;
     while (next[owner] < transforms * blocksPerFFT && blocks[next[owner]].remaining == 0) {
         const int index = next[owner];
-        next[owner] += cores;
+        const int local = index % blocksPerFFT;
+        const int end = index - local + (local < secondSize ? secondSize : blocksPerFFT);
+        next[owner] = index + cores < end ? index + cores : end + owner;
         const long start = std::max(blocks[index].ready, freeAt[owner]);
         if (!memory.empty()) {
             auto &state = memory[owner];
             state.running = true;
             state.start = start;
-            state.step = 0;
+            const bool first = local < secondSize;
+            state.cache.begin(cacheConfig, first ? firstSize : secondSize,
+                              first ? firstDelay : secondDelay);
             events.emplace(start, index, -1);
             return;
         }
@@ -276,7 +317,7 @@ void FftWorkload::runReady(int owner) {
 }
 
 void FftWorkload::emit(int index, long start, long finish) {
-    const int owner = index % cores;
+    const int owner = ownerOf(index);
     const int frame = index / blocksPerFFT;
     const int local = index % blocksPerFFT;
     const int base = frame * packetsPerFFT;
@@ -286,7 +327,7 @@ void FftWorkload::emit(int index, long start, long finish) {
     timings << (first ? 1 : 2) << ',' << block << ',' << physical[owner] << ','
             << start << ',' << finish << '\n';
     if (first) {
-        int id = base + inputs + block * remotePerBlock;
+        int id = base + exchangeOffsets[block];
         for (int q = 0; q < firstSize; ++q) {
             if (q % cores == owner) {
                 const int dst = frame * blocksPerFFT + secondSize + q;
@@ -338,11 +379,11 @@ void FftWorkload::retire(int id, long injected, long cycle) {
     const int block = (id / packetsPerFFT) * blocksPerFFT +
                       (local < inputs ? local / firstSize : secondSize + target(local));
     if (!memory.empty()) {
-        const int sample = local < inputs ? local % firstSize : (local - inputs) / remotePerBlock;
+        const int sample = local < inputs ? local % firstSize : sourceBlock(local);
         store(block, sample, cycle);
         return;
     }
     receive(block, cycle);
-    if (!blocks[block].remaining) runReady(block % cores);
+    if (!blocks[block].remaining) runReady(ownerOf(block));
 }
 

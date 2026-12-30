@@ -47,6 +47,16 @@ def test_utilization_cli(tmp_path, args):
                             cwd=tmp_path, check=True, text=True, stdout=subprocess.PIPE)
     assert "GFLOP/s equivalent" in result.stdout
     star = "star" in args
+    stages = [line.split() for line in result.stdout.splitlines()
+              if " -> " in line and " cycles " in line and line.endswith("%")]
+    assert len(stages) == (16 if star else 8)
+    for i in range(0, len(stages), 8):
+        group = stages[i:i + 8]
+        assert group[-1][:3] == ["Host", "to", "host"]
+        assert group[-1][-1] == "100.00%"
+        total = int(group[-1][-3])
+        for row in group:
+            assert row[-1] == f"{int(row[-3]) / total:.2%}"
     prefix = "fft_pair" if star else "fft"
     summary = json.loads((results / f"{prefix}_performance.json").read_text())
     with (results / f"{prefix}_cores.csv").open() as stream:
@@ -69,3 +79,39 @@ def test_utilization_cli(tmp_path, args):
                    if row["source"] in ("35", "36") or row["destination"] in ("35", "36"))
     else:
         assert summary["host_cycles"] == 2855
+
+
+@pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
+def test_gty_rate_and_base_latency(tmp_path):
+    def run(rate, latency):
+        folder = tmp_path / f"{rate}-{latency}"
+        folder.mkdir()
+        fft.setup(folder)
+        _, arrivals, injected, _ = fft.compact_run(
+            folder, 140, fft.pcie_parameters(0.85)[2], 8, 0, results=folder / "results",
+            topology="dual12", interleaved=True,
+            gty=dict(gty_lane_gbps=float(rate), gty_latency_cycles=latency))
+        activity = json.loads((folder / "link_activity.json").read_text())
+        for src, dst, _, interval in activity:
+            lanes = 1 if min(src, dst) < 24 else 2
+            assert interval == pytest.approx(max(1, 64 / (rate * lanes)))
+        return arrivals[0] - injected[0], max(arrivals)
+
+    baseline, end = run(16, 25)
+    # Packet zero crosses two GTY links. PCIe and router timing are unchanged.
+    assert run(16, 35)[0] == baseline + 20
+    slow, slow_end = run(8, 25)
+    assert slow == baseline + 6
+    assert slow_end > end
+    assert run(25, 25)[1] < run(64 / 3, 25)[1]
+    assert run(64, 25)[0] == baseline - 4
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("--gty-lane-gbps", "0"), ("--gty-gbps", "nan"), ("--gty-latency-cycles", "-1"),
+])
+def test_invalid_gty_options(flag, value):
+    result = subprocess.run([sys.executable, "-B", fft.ROOT / "run_fft.py", flag, value],
+                            text=True, stderr=subprocess.PIPE)
+    assert result.returncode == 2
+    assert "--gty-" in result.stderr

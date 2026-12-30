@@ -2,11 +2,19 @@
 
 [Project README](../../README.md) · Run commands from the repository root.
 
-[Memory.program()](../../fft_memory.py#L33) builds a deterministic schedule
-for one block of each size. All cores reuse the schedule. Every block starts
-with an empty cache and retains its lines across FFT stages. The controller
-applies a fixed replacement and read-ahead policy. There is no run-time
-instruction stream choosing victims or prefetch addresses.
+[FftCache](../../booksim2/src/fft_cache.hpp) tracks the resident lines,
+dirty bits and least recently used (LRU) order separately for each core.
+Each block starts cold and retains its lines across stages. BookSim computes
+the next line address on demand. On a miss, it waits for dirty evictions
+and the DDR read before installing any fetched lines. The suspended lookup
+then completes without counting another hit or miss.
+
+[The scheduler](../../booksim2/src/fft_workload.cpp#L275) resumes that core
+when the transfer finishes. Other cores and incoming stores can proceed.
+Hits consume the stage's aggregate SRAM budget. The simulator does not
+schedule an individual SRAM event per hit. With fixed settings, equal-size
+blocks still have the same hit sequence because the traversal is fixed
+and DMA writes bypass the cache. Bus contention changes completion times.
 
 ## SRAM ports and clock conversion
 
@@ -28,7 +36,7 @@ local stage     = latency_cycles + max(port_cycles, A)
 ```
 
 The first beat is covered by latency. Subsequent beats consume one port
-cycle each. The planner divides the converted block arithmetic across stages
+cycle each. BookSim divides the converted block arithmetic across stages
 using differences of cumulative rounded-down totals so no cycles are lost.
 Blocking DDR operations add time separately.
 
@@ -48,7 +56,7 @@ takes 9,960 network cycles from start to finish. Waiting for the inputs to
 reach DDR occurs before this interval. For a narrower port or faster core,
 port throughput can dominate the maximum above.
 
-## How the planner counts cache hits
+## How BookSim counts cache hits
 
 A 16 KiB cache holds 256 lines of 64 bytes. Each line holds 16 complex
 samples. The lookup for sample index i is `floor(4 × i / line_bytes)`.
@@ -56,11 +64,11 @@ For a block smaller than one configured line, the effective line is capped
 at the block size. Capacity uses whole lines.
 
 1. For zero-based stage s, radix-2 partners are 2ˢ samples apart. When this
-   separation is less than a line, the planner visits lines sequentially.
+   separation is less than a line, BookSim visits lines sequentially.
    Otherwise it alternates partner lines. With 64 B lines and a 32-sample
    separation, it visits 0, 2, 1, 3, 4, 6, 5, 7 and so on.
-2. A resident line counts as a hit and moves to the most recent end of an
-   `OrderedDict`. Every line gets one demand lookup per stage. The model
+2. A resident line counts as a hit and moves to the most recent end of the
+   LRU list. Every line gets one demand lookup per stage. The model
    does not count separate loads for every butterfly operand.
 3. A miss issues one contiguous request starting at that line. The request
    stops at the prefetch limit, half the cache capacity, a resident line or

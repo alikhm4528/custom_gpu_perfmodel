@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 620" font-family="sans-serif" text-anchor="middle">
+<title>Dual12 — two routers and 24 compute cores</title>
+<rect width="980" height="620" fill="#f4f7fb"/>
+<g stroke="#bd501e" stroke-width="5" fill="none">
+<path d="M490 66V160 M490 160L275 337H705Z"/>
+</g>
+<g fill="#16334e" font-size="17">
+<text x="588" y="105">PCIe Gen3 ×8</text>
+<text x="490" y="322">32 Gb/s</text>
+<text x="327" y="223">32 Gb/s</text>
+<text x="653" y="223">32 Gb/s</text>
+<text x="490" y="548">Each core uses one 16 Gb/s GTY lane</text>
+<text x="490" y="580">Each router uses 12 core lanes + 2 gateway lanes + 2 peer lanes</text>
+</g>
+<path d="M86 95 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="80" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="101" font-size="17" fill="white">Core 0</text>
+<path d="M86 133 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="118" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="139" font-size="17" fill="white">Core 1</text>
+<path d="M86 171 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="156" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="177" font-size="17" fill="white">Core 2</text>
+<path d="M86 209 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="194" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="215" font-size="17" fill="white">Core 3</text>
+<path d="M86 247 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="232" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="253" font-size="17" fill="white">Core 4</text>
+<path d="M86 285 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="270" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="291" font-size="17" fill="white">Core 5</text>
+<path d="M86 323 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="308" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="329" font-size="17" fill="white">Core 6</text>
+<path d="M86 361 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="346" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="367" font-size="17" fill="white">Core 7</text>
+<path d="M86 399 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="384" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="405" font-size="17" fill="white">Core 8</text>
+<path d="M86 437 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="422" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="443" font-size="17" fill="white">Core 9</text>
+<path d="M86 475 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="460" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="481" font-size="17" fill="white">Core 10</text>
+<path d="M86 513 L275 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="32" y="498" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="86" y="519" font-size="17" fill="white">Core 11</text>
+<path d="M894 95 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="80" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="101" font-size="17" fill="white">Core 12</text>
+<path d="M894 133 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="118" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="139" font-size="17" fill="white">Core 13</text>
+<path d="M894 171 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="156" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="177" font-size="17" fill="white">Core 14</text>
+<path d="M894 209 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="194" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="215" font-size="17" fill="white">Core 15</text>
+<path d="M894 247 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="232" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="253" font-size="17" fill="white">Core 16</text>
+<path d="M894 285 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="270" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="291" font-size="17" fill="white">Core 17</text>
+<path d="M894 323 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="308" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="329" font-size="17" fill="white">Core 18</text>
+<path d="M894 361 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="346" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="367" font-size="17" fill="white">Core 19</text>
+<path d="M894 399 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="384" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="405" font-size="17" fill="white">Core 20</text>
+<path d="M894 437 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="422" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="443" font-size="17" fill="white">Core 21</text>
+<path d="M894 475 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="460" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="481" font-size="17" fill="white">Core 22</text>
+<path d="M894 513 L705 337" stroke="#3776a6" stroke-width="2"/>
+<rect x="840" y="498" width="108" height="30" rx="7" fill="#22668b"/>
+<text x="894" y="519" font-size="17" fill="white">Core 23</text>
+<rect x="421" y="19" width="138" height="50" rx="7" fill="#15324c"/>
+<text x="490" y="50" font-size="17" fill="white">Host</text>
+<rect x="421" y="135" width="138" height="50" rx="7" fill="#15324c"/>
+<text x="490" y="166" font-size="17" fill="white">Gateway 24</text>
+<rect x="206" y="312" width="138" height="50" rx="7" fill="#15324c"/>
+<text x="275" y="343" font-size="17" fill="white">Router 25</text>
+<rect x="636" y="312" width="138" height="50" rx="7" fill="#15324c"/>
+<text x="705" y="343" font-size="17" fill="white">Router 26</text>
+</svg>

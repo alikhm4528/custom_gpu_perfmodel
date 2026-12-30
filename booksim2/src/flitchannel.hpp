@@ -74,8 +74,8 @@ public:
   }
 
   // A directed channel accepts another flit once serialization completes.
-  void SetSerializationCycles(int cycles) { _serializationCycles = cycles; }
-  int GetSerializationCycles() const { return _serializationCycles; }
+  void SetSerializationCycles(double cycles) { _serializationCycles = cycles; }
+  double GetSerializationCycles() const { return _serializationCycles; }
   // Optional endpoint admission. Only call once the router has a flit
   // ready to launch. Success reserves space even while it is in flight.
   void SetAdmission(std::function<bool()> admit) { _admit = admit; }
@@ -106,8 +106,8 @@ private:
   vector<int> _active;
   int _idle;
   std::function<bool()> _admit;
-  int _serializationCycles = 1;
-  long long _nextLaunch = 0;
+  double _serializationCycles = 1;
+  long double _nextLaunch = 0;
 };
 
 #endif

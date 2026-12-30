@@ -1,6 +1,7 @@
 #ifndef FFT_WORKLOAD_HPP
 #define FFT_WORKLOAD_HPP
 
+#include "fft_cache.hpp"
 #include <fstream>
 #include <map>
 #include <list>
@@ -28,7 +29,11 @@ class FftWorkload {
         long ready;
     };
     int firstSize, secondSize, firstDelay, secondDelay;
-    int inputs, remotePerBlock, outputBase;
+    int inputs, outputBase;
+    std::vector<int> exchangeOffsets;
+    int sourceBlock(int id) const;
+    int ownerOf(int index) const;
+    int owned(int count, int owner) const;
     int transforms, packetsPerFFT, blocksPerFFT;
     std::vector<Block> blocks;
     int next[maxCores];
@@ -40,8 +45,7 @@ class FftWorkload {
     std::unordered_map<int, std::vector<Hop>> activeRoutes;
     std::ofstream routes, departures;
 
-    // Each owner has a private, half-duplex DDR data bus. A positive plan
-    // entry is local work, a negative entry is a blocking transfer in bytes.
+    // Incoming stores and the cache share a private bus on each core.
     struct Receiver {
         int used = 0, peak = 0;
         long blocked = 0, partialWrites = 0, extraWrites = 0, admitted = 0;
@@ -57,14 +61,14 @@ class FftWorkload {
         Receiver rx;
         double busFree = 0;
         long start = 0;
-        size_t step = 0;
+        FftCache cache;
         bool running = false;
     };
     std::vector<Memory> memory;
-    std::vector<int> plan[2];
+    FftCache::Config cacheConfig{};
     double latency = 0, cyclesPerByte = 0;
     std::vector<unsigned char> received;
-    // Cycle, block, sample. A sample of -1 resumes the core's cache program.
+    // Cycle, block, sample. A sample of -1 resumes the core's cache.
     using Event = std::tuple<long, int, int>;
     std::priority_queue<Event, std::vector<Event>, std::greater<Event>> events;
     long transfer(int owner, long cycle, int bytes);

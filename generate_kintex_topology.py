@@ -22,7 +22,7 @@ def chip(kind, widths, relay=False):
     phys = []
     for port, lanes in enumerate(widths):
         bits = lanes * LANE_GBPS * 1000 / CLOCK_MHZ
-        phys.append({"x": 1 + port % 4 * 2, "y": 1 + port // 4 * 3,
+        phys.append({"x": 1 + port % 4 * 2, "y": 1 + port // 4 * (2 if len(widths) > 12 else 3),
                      "fraction_bump_area": 2 * bits / 2048})
     return {"type": kind, "dimensions": {"x": 8, "y": 8}, "phys": phys,
             "fraction_power_bumps": 0.5, "technology": "tech_1", "power": 0,
@@ -72,7 +72,7 @@ def topology():
 
 
 MULTI_ROUTER = ("full", "striped", "ring", "mixed", "cube")
-TOPOLOGIES = MULTI_ROUTER + ("star",)
+TOPOLOGIES = MULTI_ROUTER + ("star", "dual12")
 
 
 def configure_fabric(design, mode):
@@ -80,8 +80,8 @@ def configure_fabric(design, mode):
     if mode not in TOPOLOGIES:
         raise ValueError(f"Unknown topology: {mode}")
     star = mode == "star"
-    gateway = 8 if star else 32
-    count = {"star": 0, "cube": 8}.get(mode, 4)
+    gateway = {"star": 8, "dual12": 24}.get(mode, 32)
+    count = {"star": 0, "cube": 8, "dual12": 2}.get(mode, 4)
     group = gateway // max(count, 1)
     order = list(range(gateway)) if star or mode == "striped" else [
         r * group + offset for offset in range(group) for r in range(count)]
@@ -96,6 +96,11 @@ def configure_fabric(design, mode):
         tiles.append(tile("pcie_gateway", 20, 18))
         chips["pcie_gateway"]["relay"] = True
         del chips["inner_router"]
+    elif mode == "dual12":
+        tiles[:] = [tile("compute", (i // 12) * 84 + (i % 3) * 10,
+                         (i % 12 // 3) * 12) for i in range(24)]
+        tiles.append(tile("pcie_gateway", 52, 0))
+        tiles.extend(tile("inner_router", x, 24) for x in (36, 68))
     elif mode == "cube":
         # Two rows of four routers, with a local bank of four cores each.
         tiles[:] = [tile("compute", (i // 4 % 4) * 24 + (i % 2) * 10,
@@ -131,18 +136,18 @@ def configure_fabric(design, mode):
         dual = mode == "cube" or (mode == "mixed" and core % 8 < 4)
         if dual:
             tiles[core]["name"] = "dual"
-        connect(core, 33 + router, 2 if dual else 1)
+        connect(core, gateway + 1 + router, 2 if dual else 1)
     for i in range(count):
-        connect(32, 33 + i, 8 // count)
+        connect(gateway, gateway + 1 + i, 2 if mode == "dual12" else 8 // count)
         for j in range(i):
             # A two-dimensional hypercube is a four-router ring.
             if mode == "striped" or (i ^ j).bit_count() == 1:
-                connect(33 + i, 33 + j, 1 if mode == "mixed" else 2)
+                connect(gateway + 1 + i, gateway + 1 + j, 1 if mode == "mixed" else 2)
 
     if mode in ("mixed", "cube"):
         chips["dual"] = chip("compute", [2])
     if not star:
-        chips["inner_router"] = chip("io", widths[33], relay=True)
+        chips["inner_router"] = chip("io", widths[gateway + 1], relay=True)
     chips["pcie_gateway"]["phys"] = chip("io", widths[gateway])["phys"]
     routes = generate_routing(chips, layout, links, "splif")
     for key, value in dict(chiplets=chips, placement=layout, topology=links,

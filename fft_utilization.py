@@ -40,7 +40,7 @@ def write_rows(path, rows):
 
 
 def report_utilization(run, results, core, clock, period, elapsed, transforms,
-                       block_costs, override=False, topology="full", interleaved=False):
+                       block_costs, override=False, topology="full", interleaved=False, gty=None):
     counters = json.loads((run / "core_activity.json").read_text())
     gateway = len(counters)
     active = [i for i, row in enumerate(counters) if row[0] or row[1]]
@@ -66,6 +66,8 @@ def report_utilization(run, results, core, clock, period, elapsed, transforms,
                    network_mhz=clock, core_mhz=core.mhz, parallel=core.parallel,
                    host_cycles=elapsed, transforms=transforms, active_cores=len(active),
                    mean_active_core_pct=avg, compute_override=override, **rates)
+    if gty:
+        summary.update(gty)
     (results / f"{prefix}_performance.json").write_text(json.dumps(summary, indent=2) + "\n")
 
     print(f"\nUtilization over {elapsed:,} host-to-host cycles")

@@ -2,9 +2,9 @@
 
 [Project README](../../README.md) · Run commands from the repository root.
 
-**The cache access sequence is static. The DDR schedule is dynamic.**
-Python finds the reads and writebacks for each FFT block size. BookSim
-computes when each transfer finishes using that core's current bus state.
+**BookSim models the cache and DDR bus during execution.**
+Python sends the hardware settings and clock rates. Each core generates
+cache requests when it reaches the corresponding FFT stage.
 See the [cache walkthrough](../cache/README.md) for line accesses and the
 [source walkthrough](../simulation/README.md) for the event loop.
 
@@ -66,7 +66,7 @@ the receiver model. To reproduce the earlier DDR3 baseline, pass
 `--memory ddr3 --rx-buffer-samples 0`.
 
 1. Before a [router launches a flit](../../booksim2/src/routers/iq_router.cpp#L2242)
-   to a compute endpoint, [reserve()](../../booksim2/src/fft_workload.cpp#L175)
+   to a compute endpoint, [reserve()](../../booksim2/src/fft_workload.cpp#L202)
    reserves a slot. A sample in flight already occupies its slot.
 2. When full, the endpoint holds the flit in the router output queue.
    The router receives no ejection credit for that flit until it is delivered.
@@ -86,7 +86,7 @@ routers, arithmetic and other transfers. See the [star comparison](../benchmarks
 
 ## Latency and throughput
 
-The [Python planner](../../fft_memory.py) converts the settings to network
+The [Python configuration code](../../fft_memory.py) converts the settings to network
 cycles. For a network clock of F MHz, latency L ns and bandwidth B GB/s,
 
 ```text
@@ -111,7 +111,7 @@ latency once and takes 60 cycles.
 
 ## How contention changes completion
 
-[DDR transfers in BookSim](../../booksim2/src/fft_workload.cpp#L140)
+[DDR transfers in BookSim](../../booksim2/src/fft_workload.cpp#L166)
 use one `busFree` timestamp per core. Reads and writes share the bus.
 
 ```text

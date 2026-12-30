@@ -54,6 +54,7 @@
 #include <fstream>
 #include <sstream>
 #include <limits>
+#include <cmath>
 #include <algorithm>
 
 // TODO: Start: Additions by the RapidChiplet developers 
@@ -190,7 +191,9 @@ void AnyNet::_BuildNet( const Configuration &config ){
   //since there is no way to systematically number the channels we just start from 0
   //the map, is a mapping of output->input
   // Optional RapidChiplet chiplet-to-chiplet rates, per direction.
-  map<pair<int,int>, int> intervals;
+  map<pair<int,int>, double> intervals;
+  const double laneRate = config.GetFloat("gty_lane_gbps");
+  const int baseDelay = config.GetInt("gty_latency_cycles");
   const string rates_file = config.GetStr("link_rates_file");
   if (!rates_file.empty()) {
     ifstream input(rates_file);
@@ -206,10 +209,12 @@ void AnyNet::_BuildNet( const Configuration &config ){
         Error("Link rates require chiplet endpoints");
       const int a = edge.at("ep1").at("outer_id");
       const int b = edge.at("ep2").at("outer_id");
-      const double gbps = edge.at("gbps_per_direction");
-      if (gbps <= 0) Error("Invalid link bandwidth");
-      const int cycles = ceil(double(width) * clock_mhz / (1000.0 * gbps));
-      intervals[{a,b}] = intervals[{b,a}] = cycles;
+      const double gbps = laneRate ? laneRate * edge.at("lanes").get<int>()
+                                   : edge.at("gbps_per_direction").get<double>();
+      if (!(gbps > 0 && std::isfinite(gbps))) Error("Invalid link bandwidth");
+      const double cycles = double(width) * clock_mhz / (1000.0 * gbps);
+      // A router output cannot launch more than one flit per clock.
+      intervals[{a,b}] = intervals[{b,a}] = std::max(1.0, cycles);
     }
   }
   int channel_count = 0;
@@ -224,15 +229,18 @@ void AnyNet::_BuildNet( const Configuration &config ){
       //add the outport port assined to the map
       (riter->second)[other_node].first = outport[node];
       outport[node]++;
+      const int delay = baseDelay ? baseDelay : rriter->second.second;
       cout<<"\t connected to router "<<other_node<<" using link "<<link
 	  <<" at outport "<<rriter->second.first
-	  <<" lat "<<rriter->second.second<<endl;
+	  <<" lat "<<delay<<endl;
 
-      const int cycles = rates_file.empty() ? 1 : intervals.at({node,other_node});
+      const double cycles = rates_file.empty() ? 1 : intervals.at({node,other_node});
+      if (delay < 1 || cycles > std::numeric_limits<int>::max() - delay)
+        Error("Invalid link delay or serialization interval");
       _chan[link]->SetSerializationCycles(cycles);
       // Base latency includes the first beat. Credits retain the base delay.
-      _chan[link]->SetLatency(rriter->second.second + cycles - 1);
-      _chan_cred[link]->SetLatency(rriter->second.second);
+      _chan[link]->SetLatency(delay + int(std::ceil(cycles)) - 1);
+      _chan_cred[link]->SetLatency(delay);
 
       _routers[node]->AddOutputChannel( _chan[link], _chan_cred[link] );
       _routers[other_node]->AddInputChannel( _chan[link], _chan_cred[link]);

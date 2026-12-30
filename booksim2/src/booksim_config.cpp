@@ -326,6 +326,9 @@ BookSimConfig::BookSimConfig( )
   AddStrField("network_file","");
   AddStrField("link_rates_file","");
   _int_map["link_clock_mhz"] = 0;
+  // Zero preserves the exported per-link values for other designs.
+  _float_map["gty_lane_gbps"] = 0.0;
+  _int_map["gty_latency_cycles"] = 0;
 }
 
 

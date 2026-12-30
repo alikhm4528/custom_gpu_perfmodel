@@ -63,7 +63,11 @@ void FlitChannel::SetSink(Router const * const router, int port) {
 
 void FlitChannel::Send(Flit * f) {
   if(f) {
-    _nextLaunch = GetSimTime() + _serializationCycles;
+    // Keep fractional serialization time across consecutive launches.
+    // An idle cycle resets the phase so unused capacity cannot accumulate.
+    const int now = GetSimTime();
+    if (now - _nextLaunch >= 1) _nextLaunch = now;
+    _nextLaunch += _serializationCycles;
     ++_active[f->cl];
   } else {
     ++_idle;

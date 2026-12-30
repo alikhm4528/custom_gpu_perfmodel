@@ -83,7 +83,7 @@ def test_rectangular_2048_point_schedule(tmp_path):
 
 @pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")
 @pytest.mark.parametrize("n", [10, 11])
-@pytest.mark.parametrize("cores", [8, 16, 32])
+@pytest.mark.parametrize("cores", [8, 16, 24, 32])
 def test_consecutive_ffts_share_cores(tmp_path, n, cores):
     fft.setup(tmp_path)
     period = fft.pcie_parameters(0.85)[2]
@@ -92,9 +92,10 @@ def test_consecutive_ffts_share_cores(tmp_path, n, cores):
     _, arrivals, injected, frames = fft.compact_run(
         tmp_path, delays[0], period, 8, 0, results=tmp_path / "results",
         n=n, second_delay=delays[1], transforms=2, active_cores=cores,
-        topology="star" if cores == 8 else "full")
+        topology={8: "star", 24: "dual12"}.get(cores, "full"))
     samples = width * height
-    stride = 3 * samples - samples // cores
+    stride = 2 * samples + sum(i % cores != j % cores
+                               for i in range(height) for j in range(width))
     assert len(arrivals) == stride * 2
     assert injected[stride] < max(arrivals[stride-samples:stride])
     free = [0] * cores
@@ -126,7 +127,7 @@ def test_consecutive_ffts_share_cores(tmp_path, n, cores):
 
 @pytest.mark.parametrize("mode,routers,edges,lanes", [
     ("full", 4, 42, 16), ("striped", 4, 42, 16), ("ring", 4, 40, 14),
-    ("mixed", 4, 40, 16), ("cube", 8, 52, 15),
+    ("mixed", 4, 40, 16), ("cube", 8, 52, 15), ("dual12", 2, 27, 16),
 ])
 def test_router_lanes(tmp_path, monkeypatch, mode, routers, edges, lanes):
     import json
@@ -134,11 +135,12 @@ def test_router_lanes(tmp_path, monkeypatch, mode, routers, edges, lanes):
     monkeypatch.chdir(tmp_path)
     design = json.loads(fft.DESIGN.read_text())
     order = fft.configure_fabric(design, mode)
-    assert sorted(order) == list(range(32))
+    gateway = 24 if mode == "dual12" else 32
+    assert sorted(order) == list(range(gateway))
     links = json.loads(fft.Path(design["topology"]).read_text())
     assert len(links) == edges
-    used = [set() for _ in range(33 + routers)]
-    used[32].update(range(8))
+    used = [set() for _ in range(gateway + 1 + routers)]
+    used[gateway].update(range(8))
     owners = {}
     for link in links:
         assert link["gbps_per_direction"] == 16 * link["lanes"]
@@ -146,11 +148,11 @@ def test_router_lanes(tmp_path, monkeypatch, mode, routers, edges, lanes):
             pins = used[ep["outer_id"]]
             assert not pins.intersection(ep["gty_lanes"])
             pins.update(ep["gty_lanes"])
-        if link["ep1"]["outer_id"] < 32:
+        if link["ep1"]["outer_id"] < gateway:
             owners[link["ep1"]["outer_id"]] = link["ep2"]["outer_id"]
-    assert used[32] == set(range(16))
-    assert all(pins == set(range(lanes)) for pins in used[33:])
-    assert [owners[i] for i in order] == list(range(33, 33 + routers)) * (32 // routers)
+    assert used[gateway] == set(range(12 if mode == "dual12" else 16))
+    assert all(pins == set(range(lanes)) for pins in used[gateway + 1:])
+    assert [owners[i] for i in order] == list(range(gateway + 1, gateway + 1 + routers)) * (gateway // routers)
 
 
 @pytest.mark.skipif(not (fft.ROOT / fft.SRC / "booksim").exists(), reason="Build BookSim first")

@@ -1,9 +1,8 @@
 """Core-managed FFT working set and private DDR3 controller parameters."""
 import csv
 import json
-from collections import OrderedDict
 from dataclasses import asdict, dataclass
-from math import ceil, isfinite
+from math import isfinite
 
 
 @dataclass(frozen=True)
@@ -30,71 +29,11 @@ class Memory:
         if not isfinite(self.dram_gbytes_per_sec) or self.dram_gbytes_per_sec <= 0:
             raise ValueError("DDR bandwidth must be finite and positive")
 
-    def program(self, size, arithmetic, clock, core_mhz):
-        """Plan a block once. Each core replays it against its own live DDR queue."""
-        levels = size.bit_length() - 1
-        line = min(self.cache_line_bytes, size * 4)
-        capacity = self.cache_kib * 1024 // line
-        lines = size * 4 // line
-        cache = OrderedDict()
-        steps = []
-        hits = misses = reads = writebacks = fetched = 0
-        # One pipelined read and one write port. Latency for first read and
-        # final write, with the remaining SRAM traffic overlapping arithmetic.
-        beats = ceil(size * 4 / self.sram_bytes_per_cycle)
-        port_cycles = ceil((beats - 1) * clock / core_mhz)
-        latency = ceil(2 * self.sram_cycles * clock / core_mhz)
-        sram_stall = 0
-        for stage in range(levels):
-            # Radix-2 partners are separated by 2**stage complex samples.
-            stride = (4 << stage) // line
-            if stride:
-                order = (base + i + side for base in range(0, lines, 2 * stride)
-                         for i in range(stride) for side in (0, stride))
-            else:
-                order = iter(range(lines))
-            for index in order:
-                if index in cache:
-                    hits += 1
-                else:
-                    misses += 1
-                    # Leave room for the other operand. Coalesce only adjacent
-                    # missing lines within this block, never crossing its end.
-                    limit = min(lines, index + min(self.prefetch_lines, capacity // 2))
-                    end = index + 1
-                    while end < limit and end not in cache:
-                        end += 1
-                    count = end - index
-                    while len(cache) + count > capacity:
-                        _, dirty = cache.popitem(last=False)
-                        if dirty:
-                            steps.append(-line)
-                            writebacks += 1
-                    steps.append(-count * line)
-                    fetched += count
-                    reads += 1
-                    for key in range(index, end):
-                        cache[key] = False
-                cache.move_to_end(index)
-                # Final results stream to the existing output queue. The
-                # consumed input is dead and never needs another writeback.
-                cache[index] = stage + 1 < levels
-            work = arithmetic * (stage + 1) // levels - arithmetic * stage // levels
-            stall = latency + max(0, port_cycles - work)
-            sram_stall += stall
-            steps.append(work + stall)
-        stats = dict(line_hits=hits, line_misses=misses, read_requests=reads,
-                     writebacks=writebacks, dram_read_bytes=fetched * line,
-                     dram_write_bytes=size * 4 + writebacks * line,
-                     sram_stall_cycles=sram_stall)
-        return steps, stats
-
-    def build(self, sizes, delays, clock, core_mhz):
-        programs, stats = zip(*(self.program(m, d, clock, core_mhz)
-                                for m, d in zip(sizes, delays)))
+    def build(self, clock, core_mhz):
+        """Send hardware parameters only. BookSim owns all cache state."""
         return dict(latency_cycles=self.dram_latency_ns * clock / 1000,
                     cycles_per_byte=clock / (1000 * self.dram_gbytes_per_sec),
-                    plans=programs, stats=stats, settings=asdict(self))
+                    network_mhz=clock, core_mhz=core_mhz, settings=asdict(self))
 
 
 def report_memory(run, results, elapsed, transforms):

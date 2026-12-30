@@ -2414,6 +2414,7 @@ void TrafficManager::DisplayOverallStats( ostream & os ) const {
             // Exclude local injection/ejection channels and credit wires.
             if (c == 0 && fft) fft->reportReceivers(_time - _reset_time);
             if (c == 0 && _net.size() == 1 && report_link_activity) {
+                const auto oldPrecision = cout.precision(17);
                 for (auto channel : _net[0]->GetChannels()) {
                     const auto &activity = channel->GetActivity();
                     cout << "GTY_ACTIVITY " << channel->GetSource()->GetID() << " "
@@ -2421,6 +2422,7 @@ void TrafficManager::DisplayOverallStats( ostream & os ) const {
                          << accumulate(activity.begin(), activity.end(), 0LL) << " "
                          << channel->GetSerializationCycles() << '\n';
                 }
+                cout.precision(oldPrecision);
             }
 			cout << "Total cycles until trace completion = " << rc_trace_runtime << endl;
 		}
