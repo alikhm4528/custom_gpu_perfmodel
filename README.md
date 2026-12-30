@@ -12,6 +12,7 @@ This project estimates host-to-host execution time for a distributed FFT across 
 | [Topologies and packet order](docs/topologies/README.md) | Six board diagrams, lane counts and replay commands for every layout |
 | [Timing and utilization](docs/performance/README.md) | Read CSV and JSON reports, calculate throughput and identify modeling risks |
 | [Benchmark results](docs/benchmarks/README.md) | Compare layouts, active cores, active routers and cache sizes for two 2¹⁹-point FFTs |
+| [GPU core area](area_model/README.md) | Estimate 28 nm and 45 nm core area, private memory and 16 Gb/s PCB SerDes footprints |
 | [OMNeT++ replay](fft-replay/README.md) | Compile and launch the packet animation |
 
 ## Build and run
@@ -27,7 +28,11 @@ make -C booksim2/src -j4
 
 `--n` sets the FFT length to 2ⁿ samples. For even exponents the phases use equal block sizes. For odd exponents `n = 2k - 1`, phase 1 computes 2ᵏ⁻¹ blocks of size 2ᵏ, and phase 2 computes 2ᵏ blocks of size 2ᵏ⁻¹. For example, `--n 19` uses 512 blocks of 1,024 points followed by 1,024 blocks of 512 points.
 
-The default single-pass simulation starts a block when its inputs and compute core are ready. Samples that stay on the same chiplet bypass the network. The default topology models one PCIe gateway, four inner routers, and 16/32 Gb/s GTY links.
+The default single-pass simulation starts a block when its inputs and compute core are ready. Samples that stay on the same chiplet bypass the network. The default topology models one PCIe gateway, four inner routers, and 16/32 Gb/s GTY links. Use [`--topology dual12`](docs/topologies/README.md#two-routers-with-12-cores-each-dual12) for two inner routers with 12 cores each.
+
+Set [GTY link timing](docs/topologies/README.md#gty-link-timing) with
+`--gty-lane-gbps 16 --gty-latency-cycles 25` (defaults). Rebuild BookSim with
+`make -C booksim2/src -j4` after updating. PCIe has separate settings.
 
 ## Configure a run
 
@@ -50,7 +55,7 @@ eight-core star with private DDR3 and 16 KiB SRAM per core, run
 .venv/bin/python run_fft.py --n 19 --ffts 2 --topology star --interleaved --memory ddr3 --cache-kib 16
 ```
 
-**Python determines cache hits and misses before simulation.** BookSim then
+**BookSim computes cache hits and misses as each core runs.** It then
 schedules each transfer against current bus activity. Memory stalls delay
 outgoing packets, which can change the timing of other cores.
 

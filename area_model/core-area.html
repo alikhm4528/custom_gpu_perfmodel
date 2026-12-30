@@ -1,0 +1,58 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>GPU core area</title>
+<style>
+body{background:#f1f5f5;color:#183442;font:16px/1.5 system-ui;margin:4% auto;padding:0 4%;max-width:980px}main{display:grid;grid-template-columns:1.1fr 1fr;gap:22px}section,aside{background:white;padding:20px;border-radius:14px;margin-bottom:14px}aside{align-self:start;position:sticky;top:12px;background:#103344;color:white}h2{font-size:18px;margin:0 0 14px}h1{margin:0}label,article{display:flex;justify-content:space-between;align-items:center;margin:7px 0;gap:6px}input,button{font:inherit;border:1px solid #abc;border-radius:5px;width:95px;padding:4px}button{cursor:pointer;background:#ccf3e8;width:auto}strong{font-size:32px;color:#82ebcf}small,p{font-size:14px}i{display:block;height:5px;background:#65cbba}em{color:#ffd491}a{color:teal}@media(max-width:740px){main{display:block}aside{position:static}}
+table{width:100%;font-size:14px;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:8px 2px;border-bottom:1px solid #ffffff30;text-align:right}th:first-child{text-align:left}tr.sum{color:#82ebcf;font-size:16px;font-weight:bold}aside{padding:16px} @media(max-width:740px){aside{grid-row:1}main{display:grid;grid-template-columns:100%}tr.sum{font-size:14px}}</style>
+<h1>GPU core area</h1><p>One of 24 compute cores · 28 nm vs 45 nm · 16 and 25 Gb/s PCB links · NRZ assumed · exploratory model, uncalibrated</p>
+<main><form id="inputs" onsubmit="return false"></form><aside id="result" aria-live="polite"></aside></main>
+<section><h2>How to interpret the numbers</h2>
+<p>Each SIMD issues one vector FMA per cycle at full utilization. Each lane has a dedicated floating-point unit. Each default lane has a separate INT32 unit sharing lane control with its FP unit. Changing INT32 count adds arithmetic and placement area. Independent scheduling or extra selection logic requires a separate estimate. Clock rate changes peak throughput only. Use a synthesis-derived logic multiplier for the target clock. No timing check is performed.</p>
+<p>Logic uses transistor counts divided by density. The <a href="https://www.jstage.jst.go.jp/article/elex/21/9/21_21.20240194/_pdf/-char/ja#page=5">IEICE density study</a> gives 9.158 M/mm² at 28 nm. The 45 nm proxy of 5.124 linearly interpolates between 40 and 65 nm. Register files use the EMPIRE polynomial scaled from 1.635 M/mm² at 90 nm. These are library proxies, before routing and whitespace. The logic multiplier adjusts arithmetic and control cell area. Core placement utilization reserves extra space for those cells only. At 70%, the placement allowance adds 42.9% of their area. Set 100% to remove it. SRAM, register files, other core area and PHYs stay unchanged.</p>
+<p>Cache area uses capacity × bit area / efficiency. TSMC reported <a href="https://pr.tsmc.com/schinese/news/1556">0.127 µm² at 28 nm</a> and <a href="https://research.tsmc.com/page/logic/18.html">0.242 µm² at 45 nm</a>. The default 24.7% array efficiency is a 16 KiB proxy. Adjust for banking, ports, tags and ECC. Cell and density data come from different designs.</p>
+<p><a href="https://research.ibm.com/publications/a-16-gbs-backplane-transceiver-with-12-tap-current-integrating-dfe-and-dynamic-adaptation-of-voltage-offset-and-timing-driftsin-45-nm-soi-cmos-technology">IBM’s 45 nm SOI backplane design</a> reports 850 × 320 µm per transceiver (0.272 mm²), with two PLLs in the eight-port core. This 16 Gb/s reference cannot establish a 25 Gb/s footprint. Both 25 Gb/s areas start blank. At 16 Gb/s the 28 nm field uses the 45 nm reference as a placeholder. Shared overhead is unverified. The default counts one local TX/RX pair at 16 Gb/s each way. A <a href="https://www.mdpi.com/2079-9292/10/1/68">28 nm example</a> reports 0.23 mm² for TX including regulators only. Enter the complete lane footprint separately for each node. For a bundled multi-lane macro, divide its footprint by its lane count if fully used and omit the bundled shared blocks.</p>
+<p>Add omitted logic such as load/store, special functions and routing in the extra area field. Use physical macro footprints at your target line rate and load. Count shared blocks once and exclude PLLs already included in a PHY. Off-die regulators contribute zero. No package, pads, shared L2 or network included unless entered. Stress ranges are user scenarios, not statistical error bounds.</p>
+<p>Based on <a href="https://github.com/PrincetonUniversity/LLMCompass/blob/main/cost_model/cost_model.py">LLMCompass component equations</a> with simplified memory and logic assumptions. See <a href="https://www.cl.cam.ac.uk/~ey204/teaching/ACS/R244_2024_2025/papers/LLMCOMPASS_ISCA_2024.pdf#page=7">Fig. 6 and Table II</a>. This independent calculator has no measured accuracy guarantee.</p></section>
+<script>
+const f=document.querySelector('form'),out=document.querySelector('aside')
+function group(title,rows){f.insertAdjacentHTML('beforeend','<section><h2>'+title+'</h2>'+rows.map(([id,label,v,min=0,step=1,max=1e8])=>'<label>'+label+'<input type=number name="'+id+'" min="'+min+'" max="'+max+'" step="'+step+'" value="'+v+'" '+(v===''?'placeholder="unknown"':'required')+'></label>').join('')+'</section>')}
+group('01   Execution', [['n','SIMD pipelines',1,1],['w','FP lanes per pipeline',8,1],['bits','FP precision (16, 32 or 64)',16,16],['ints','Dedicated INT32 units per core',8],['ghz','Target clock (GHz)',0.5,.001,'any']])
+group('02   Local memory',[['kb','Cache (KiB)',16],['eff','Cache efficiency (%)',24.7,.01,'any',100],['banks','Register files per core',8],['depth','Registers per file',32,1],['width','Bits per register',32,1],['ports','Read + write ports per file',3,1]])
+group('03   Shared assumptions',[['ctrl','Control (M transistors/lane)',.9962,0,'any'],['stress','Per-core total tolerance (±%)',50,0,'any',100]])
+const ip=['25 Gb/s SerDes lane','16 Gb/s SerDes lane','Shared PHY block','Standalone PLL','On-die regulator']
+group('04   Local macros per core',ip.map((s,i)=>['c'+i,s,i===1?1:0]))
+f.insertAdjacentHTML('beforeend','<p>For one 16 Gb/s lane only, set the 25 Gb/s count to 0 and the 16 Gb/s count to 1. Both counts add physical lanes.</p>')
+for(let t of [28,45])group(t+' nm · process & footprints',[
+['r'+t,'Density (M transistors/mm²)',t===28?9.158:5.124,.001,'any'],
+['cell'+t,'SRAM bit area (µm²)',t===28?.127:.242,.0001,'any'],
+['factor'+t,'Logic multiplier',1,.001,'any'],
+['util'+t,'Core placement utilization (%)',70,.01,'any',100],
+['extra'+t,'Other core area (mm²)',0,0,'any'],
+...ip.map((s,i)=>['a'+t+'_'+i,s+' (mm² each)',i===1?.272:'',.000001,'any'])])
+f.insertAdjacentHTML('beforeend','<button type=reset>Reset to one 16 Gb/s PHY</button>')
+function update(){
+let x=Object.fromEntries(Array.from(f.querySelectorAll('input'),e=>[e.name,+e.value]))
+let {n,w,bits,ints,ghz,kb,eff,banks,depth:d,width:b,ports:p,ctrl,stress}=x
+if(!f.checkValidity()||![16,32,64].includes(bits)){out.textContent='Check the input ranges and FP precision.';return}
+let lanes=n*w,rf=32900-1090*d-883*b-5550*p+53.5*d*b+.015*d*d+.0108*b*b+.586*p*p+142*d*p+368*b*p
+if(banks&&rf<=0){out.textContent='Register-file parameters outside model range.';return}
+const fmt=v=>v.toFixed(4)
+let models=[28,45].map(t=>{
+let r=x['r'+t],cell=x['cell'+t],factor=x['factor'+t],extra=x['extra'+t]
+let rows={'FP lanes':lanes*.6853*({16:10,32:23,64:52}[bits]/52)**2*factor/r,'INT32':ints*.17769*factor/r,'Control':lanes*ctrl*factor/r,'Register files':banks*rf*1.635/1e6/r,'Local cache':kb*8192*cell/1e6/(eff/100),'Other core':extra}
+const logic=rows['FP lanes']+rows.INT32+rows.Control
+rows['Placement allowance']=logic*(100/x['util'+t]-1)
+let core=Object.values(rows).reduce((a,b)=>a+b),total=core,missing=[]
+ip.forEach((s,i)=>{let c=x['c'+i],a=x['a'+t+'_'+i];if(c&&!a)missing.push(s);total+=c*a})
+return {rows,core,total,missing,t}})
+const row=(label,fn,cls='')=>'<tr class="'+cls+'"><th>'+label+'</th>'+models.map(m=>'<td>'+fn(m)+'</td>').join('')+'</tr>'
+out.innerHTML='<h2>One compute core · mm²</h2><p>'+((x.c0===0&&x.c1===1)?'One local 16 Gb/s PHY (TX + RX)':'Local PHY endpoints × '+(x.c0+x.c1))+' · excludes router and other 23 cores</p><table><tr><th>Block</th><th>28 nm</th><th>45 nm</th></tr>'+
+Object.keys(models[0].rows).map(k=>row(k,m=>fmt(m.rows[k]))).join('')+
+row('Core only',m=>fmt(m.core),'sum')+
+ip.map((label,i)=>x['c'+i]?row(label,m=>{const area=x['a'+m.t+'_'+i];return area?fmt(area*x['c'+i]):'Pending'}):'').join('')+
+row('Per-core total',m=>m.missing.length?'Pending':fmt(m.total),'sum')+
+row('Total −'+stress+'%',m=>m.missing.length?'Pending':fmt(m.total*(1-stress/100)))+
+row('Total +'+stress+'%',m=>m.missing.length?'Pending':fmt(m.total*(1+stress/100)))+'</table>'+
+models.map((m,i)=>m.missing.length?'<p><em>'+(i?45:28)+' nm needs area for '+m.missing.join(', ')+'</em></p>':'').join('')+
+'<p>'+lanes+' FP lanes · '+(lanes*ghz).toFixed(2)+' GFLOP/s (separate FFT operations)<br>'+(2*lanes*ghz).toFixed(2)+' GFLOP/s theoretical FMA peak<br>'+(25*x.c0+16*x.c1)+' Gb/s per direction, raw</p>'+(x.c1 && x.a28_1===.272?'<p><em>The 28 nm total uses the 45 nm PHY footprint as a placeholder.</em></p>':'')+'<small>FP16 and the register layout are assumptions. Check PCB loss at 8 GHz for 16 Gb/s or 12.5 GHz for 25 Gb/s NRZ. Shared PLLs, pads and regulator overhead need separate review. The tolerance applies to the full per-core total, including selected macros. Timing and area accuracy are unverified.</small>'
+}
+f.oninput=update;f.onreset=()=>setTimeout(update);update()
+</script>
